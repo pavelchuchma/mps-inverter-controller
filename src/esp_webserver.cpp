@@ -9,6 +9,7 @@
 #include "phone.h"
 #include "relay.h"
 #include "soc_guard.h"
+#include "charge_boost.h"
 #include "utils.h"
 #include <math.h>
 
@@ -193,6 +194,27 @@ static String makeStatusJson(bool full) {
   if (sg.last_write_ms != 0) doc["sgok"] = sg.last_write_ok;  // absent = never written
   doc["sgdis"] = SOC_GUARD_DISARM_PCT;
 
+  // ---- Charge boost (doc/todo/010-ccl-charge-boost.md) ----
+  // Mode, boost and rest value, phase (ChargeBoostPhase), fault latch, pending
+  // read-back, the raise SoC, and the inverter settings-write counters.
+  ChargeBoostState cb = {};
+  charge_boost_get(&cb);
+  doc["chbm"] = (int)cb.mode;
+  doc["chba"] = cb.boost_a;
+  doc["chbr"] = CHARGE_BOOST_REST_A;
+  doc["chbp"] = (int)cb.phase;
+  doc["chbf"] = cb.fault;
+  doc["chbv"] = cb.verify_pending;
+  doc["chbs"] = CHARGE_BOOST_RAISE_SOC_PCT;
+  InverterWriteStats wr = {};
+  inverter_get_write_stats(&wr);
+  int writes_today = 0;
+  for (uint16_t n : wr.today) writes_today += n;
+  doc["ewt"] = wr.total;
+  doc["ewd"] = writes_today;
+  int eeprom_fault = inverter_eeprom_fault();
+  if (eeprom_fault >= 0) doc["eef"] = eeprom_fault == 1;  // absent = not read yet
+
   // ---- Phone snapshot ----
   // stale_secs reported by the phone is added to the on-ESP snapshot age so
   // the UI sees the true age of the underlying measurement, not just how long
@@ -316,6 +338,33 @@ static String handleCommand(JsonDocument& doc) {
     soc_guard_set_enabled(on);
     auditLog("SoC guard set to %s", on ? "on" : "off");
     return makeAckJson(on ? "SoC guard on" : "SoC guard off");
+  }
+
+  if (strcmp(name, "set_charge_boost_mode") == 0) {
+    int val = doc["value"].as<int>();
+    if (val < CHARGE_BOOST_OFF || val > CHARGE_BOOST_ON
+        || !charge_boost_set_mode((ChargeBoostMode)val)) {
+      return makeErrJson("bad_value", "charge boost mode must be 0..2");
+    }
+    static const char* const labels[] = {"off", "shadow", "on"};
+    auditLog("charge boost mode set to %s", labels[val]);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "Charge boost %s", labels[val]);
+    return makeAckJson(msg);
+  }
+
+  if (strcmp(name, "set_charge_boost_a") == 0) {
+    int val = doc["value"].as<int>();
+    if (val < CHARGE_BOOST_MIN_A || val > CHARGE_BOOST_MAX_A || val % 10 != 0) {
+      return makeErrJson("bad_value", "boost current must be 30, 40, 50 or 60 A");
+    }
+    if (!charge_boost_set_boost_a(val)) {
+      return makeErrJson("busy", "boost in progress, change the value after it ends");
+    }
+    auditLog("charge boost value set to %d A", val);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "Charge boost %d A", val);
+    return makeAckJson(msg);
   }
 
   if (strcmp(name, "clear_log") == 0) {
@@ -529,11 +578,12 @@ static void handleInvSet() {
       continue;
     }
     String resp;
-    bool sent = inverter_query_raw(cmd.c_str(), resp);
-    bool ack = sent && resp == "ACK";
-    r["ok"] = ack;
-    r["resp"] = sent ? resp : String("NO_RESPONSE");
-    auditLog("inverter write %s -> %s", cmd.c_str(), ack ? "ACK" : (sent ? resp.c_str() : "NO_RESPONSE"));
+    InverterWriteResult wr = inverter_write_setting(cmd.c_str(), INV_WRITE_MANUAL, &resp);
+    if (wr == INV_WRITE_REFUSED) resp = "REFUSED (daily write limit)";
+    else if (wr == INV_WRITE_NO_RESPONSE) resp = "NO_RESPONSE";
+    r["ok"] = wr == INV_WRITE_ACK;
+    r["resp"] = resp;
+    auditLog("inverter write %s -> %s", cmd.c_str(), resp.c_str());
   }
 
   String body;

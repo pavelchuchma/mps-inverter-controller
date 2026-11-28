@@ -14,8 +14,9 @@
 //
 // Writes happen on the edge only and are verified against the 5-minute QPIRI
 // read in inverter_comm; a mismatch (NAK, lost frame, somebody editing program
-// 29 on the LCD) is rewritten at most once per config interval. A stale SoC
-// changes nothing. See doc/todo/007-soc-guard-cutoff.md.
+// 29 on the LCD) is rewritten at most once per config interval, within the
+// daily budget of inverter_write_setting(). A stale SoC changes nothing. See
+// doc/todo/007-soc-guard-cutoff.md.
 
 // BMS SoC [%] at which the cut-off is raised (inclusive).
 #define SOC_GUARD_ARM_PCT 15

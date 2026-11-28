@@ -554,6 +554,10 @@ needs rounding **down** to the discrete set returned by `QMCHGCR`, hysteresis,
 a rate limit of minutes, and `ACK`/`NAK` checking. The benefit is small — the
 BMS protects itself with its own FETs — so this is deliberately deferred.
 
+Revisited in [`todo/010-ccl-charge-boost.md`](todo/010-ccl-charge-boost.md): the
+recorded data shows the BMS does not enforce CCL, and the 20 A limit costs PV
+yield in winter.
+
 ## Bring-up checklist
 
 - [ ] Module: pin S at GND (not VCC), 120 Ω present, VCC to 5 V

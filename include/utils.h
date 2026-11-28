@@ -8,6 +8,9 @@
 void printWarning(const char* fmt, ...);
 void printInfo(const char* fmt, ...);
 
+// Local date as yyyymmdd, or 0 while NTP has not set the clock.
+uint32_t localDateKey();
+
 // Log a WARN header line followed by an arbitrary-length raw body in a single
 // file append (no fixed-size formatting buffer, so the body is never truncated).
 // Intended for dumping whole protocol frames for diagnostics.

@@ -15,6 +15,7 @@
 #include "phone.h"
 #include "relay.h"
 #include "soc_guard.h"
+#include "charge_boost.h"
 #include "utils.h"
 
 // --- line-protocol field appenders ---
@@ -184,6 +185,16 @@ static void append_sample(String& buf, time_t ts, bool on_grid) {
       appendFloat(line, first, "float_v", cfg.float_v);
       appendFloat(line, first, "lvd_v", cfg.lvd_v);
       appendFloat(line, first, "redischarge_v", cfg.redischarge_v);
+      // Settings commands sent to the inverter, i.e. writes to its EEPROM
+      // (doc/todo/010-ccl-charge-boost.md), and its own EEPROM fault warning.
+      InverterWriteStats wr = {};
+      inverter_get_write_stats(&wr);
+      long writes_today = 0;
+      for (uint16_t n : wr.today) writes_today += n;
+      appendInt(line, first, "eeprom_writes_total", (long)wr.total);
+      appendInt(line, first, "eeprom_writes_today", writes_today);
+      int eeprom_fault = inverter_eeprom_fault();
+      if (eeprom_fault >= 0) appendBool(line, first, "eeprom_fault", eeprom_fault == 1);
       if (!first) {
         line += tsbuf;
         buf += line;
@@ -220,6 +231,21 @@ static void append_sample(String& buf, time_t ts, bool on_grid) {
     appendBool(line, first, "enabled", sg.enabled);
     appendBool(line, first, "armed", sg.enabled && sg.armed);
     appendFloat(line, first, "intended_lvd_v", sg.intended_lvd_v);
+    line += tsbuf;
+    buf += line;
+  }
+
+  // chajda-charge-boost — mode, what the inverter holds and the fault latch.
+  {
+    ChargeBoostState cb = {};
+    charge_boost_get(&cb);
+    String line = "chajda-charge-boost ";
+    bool first = true;
+    appendInt(line, first, "mode", cb.mode);
+    appendInt(line, first, "phase", cb.phase);
+    appendInt(line, first, "boost_a", cb.boost_a);
+    appendBool(line, first, "boosted", cb.phase == CHARGE_BOOST_BOOSTED);
+    appendBool(line, first, "fault", cb.fault);
     line += tsbuf;
     buf += line;
   }

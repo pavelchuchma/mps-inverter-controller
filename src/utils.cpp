@@ -139,3 +139,12 @@ void printInfo(const char* fmt, ...) {
   printLog("INFO", fmt, ap);
   va_end(ap);
 }
+
+uint32_t localDateKey() {
+  time_t now = time(nullptr);
+  if (now < 24 * 3600) return 0;
+  struct tm t;
+  localtime_r(&now, &t);
+  return (uint32_t)(t.tm_year + 1900) * 10000u + (uint32_t)(t.tm_mon + 1) * 100u
+         + (uint32_t)t.tm_mday;
+}

@@ -1,5 +1,6 @@
 #include "inverter_comm.h"
 #include <HardwareSerial.h>
+#include <Preferences.h>
 #include "utils.h"
 
 static SemaphoreHandle_t g_inv_mutex = NULL;
@@ -371,6 +372,23 @@ static bool parse_qpigs_payload(const String& p) {
   return true;
 }
 
+// QPIWS a17 "EEPROM fault": 1 set, 0 clear, -1 not read yet.
+static int8_t g_inverter_eeprom_fault = -1;
+
+// QPIWS is a string of '0'/'1' flags; only a17 is kept.
+static void parse_qpiws_payload(const String& p) {
+  const unsigned EEPROM_FAULT_BIT = 17;
+  if (p.length() <= EEPROM_FAULT_BIT) return;
+  char c = p.charAt(EEPROM_FAULT_BIT);
+  if (c != '0' && c != '1') return;
+  int8_t fault = c == '1';
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  int8_t prev = g_inverter_eeprom_fault;
+  g_inverter_eeprom_fault = fault;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+  if (fault && prev != 1) printWarning("[INV] QPIWS reports an EEPROM fault");
+}
+
 // Print full status and mode to Serial (thread-safe snapshot)
 static void print_status_and_mode_snapshot() {
   InverterState s;
@@ -449,6 +467,8 @@ static void inverter_task(void* arg) {
           printWarning("[INV] QPIRI rejected: \"%s\"", payload.c_str());
         }
       }
+      payload = String();
+      if (send_command_and_get_payload("QPIWS", payload)) parse_qpiws_payload(payload);
     }
 
     if (ok) {
@@ -473,6 +493,8 @@ static void inverter_task(void* arg) {
   }
 }
 
+static void write_stats_load();
+
 void inverter_comm_init(int rx_pin, int tx_pin) {
   if (!g_inv_mutex) {
     g_inv_mutex = xSemaphoreCreateMutex();
@@ -482,6 +504,8 @@ void inverter_comm_init(int rx_pin, int tx_pin) {
   }
   // Initialize Serial1 for RS232 via MAX3232 at 2400 8N1
   Serial1.begin(2400, SERIAL_8N1, rx_pin, tx_pin);
+
+  write_stats_load();
 
   // Create background task
   xTaskCreatePinnedToCore(
@@ -532,10 +556,154 @@ bool inverter_get_config(InverterConfig* out) {
 }
 
 bool inverter_query_raw(const char* cmd, String& out_payload) {
-  if (!cmd) return false;
+  // Queries only: a settings command has to go through inverter_write_setting().
+  if (!cmd || cmd[0] != 'Q') return false;
   // Synchronous, on-demand query (e.g. QPIRI/QFLAG from the web handler).
   // Blocks up to ~1s while serialized against the background poll task.
   return send_command_and_get_payload(String(cmd), out_payload);
+}
+
+bool inverter_refresh_config() {
+  String payload;
+  return send_command_and_get_payload("QPIRI", payload) && parse_qpiri_payload(payload);
+}
+
+int inverter_eeprom_fault() {
+  int v;
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  v = g_inverter_eeprom_fault;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+  return v;
+}
+
+// --------- Settings writes ---------
+static const char* const WR_NVS_NAMESPACE = "invwrite";
+static const char* const WR_NVS_TOTAL = "total";
+static const char* const WR_NVS_DAY = "day";
+static const char* const WR_NVS_COUNT[INV_WRITE_SOURCE_COUNT] = {
+  "n_manual", "n_guard", "n_boost"
+};
+static const char* const WR_SOURCE_NAME[INV_WRITE_SOURCE_COUNT] = {
+  "settings page", "SoC guard", "charge boost"
+};
+static const uint16_t WR_DAILY_CAP[INV_WRITE_SOURCE_COUNT] = {
+  INVERTER_WRITES_PER_DAY_MANUAL, INVERTER_WRITES_PER_DAY_SOC_GUARD,
+  INVERTER_WRITES_PER_DAY_BOOST
+};
+
+// Written by the main loop only; g_inv_mutex guards the copies other tasks take.
+static InverterWriteStats g_wr = {};
+// Day a refusal was last logged per source, so a caller that keeps asking does
+// not fill the log.
+static uint32_t g_wr_refusal_logged[INV_WRITE_SOURCE_COUNT] = {};
+
+static void write_stats_load() {
+  // Read-only begin() fails until the first write creates the namespace; the
+  // getters then return the defaults.
+  Preferences prefs;
+  prefs.begin(WR_NVS_NAMESPACE, true);
+  g_wr.total = prefs.getUInt(WR_NVS_TOTAL, 0);
+  g_wr.day = prefs.getUInt(WR_NVS_DAY, 0);
+  for (int i = 0; i < INV_WRITE_SOURCE_COUNT; ++i) {
+    g_wr.today[i] = prefs.getUShort(WR_NVS_COUNT[i], 0);
+  }
+  prefs.end();
+}
+
+static bool write_stats_store(const InverterWriteStats& w) {
+  Preferences prefs;
+  if (!prefs.begin(WR_NVS_NAMESPACE, false)) return false;
+  bool ok = prefs.putUInt(WR_NVS_TOTAL, w.total) != 0;
+  ok = prefs.putUInt(WR_NVS_DAY, w.day) != 0 && ok;
+  for (int i = 0; i < INV_WRITE_SOURCE_COUNT; ++i) {
+    ok = prefs.putUShort(WR_NVS_COUNT[i], w.today[i]) != 0 && ok;
+  }
+  prefs.end();
+  return ok;
+}
+
+// Start a new day's counts. Forward only: a clock that jumps back must not hand
+// out a second budget for the same day.
+static void write_stats_roll(InverterWriteStats& w, uint32_t today) {
+  if (today == 0 || today <= w.day) return;
+  w.day = today;
+  for (uint16_t& n : w.today) n = 0;
+}
+
+void inverter_get_write_stats(InverterWriteStats* out) {
+  if (!out) return;
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  *out = g_wr;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+  write_stats_roll(*out, localDateKey());
+}
+
+int inverter_writes_left_today(InverterWriteSource source) {
+  if (source >= INV_WRITE_SOURCE_COUNT) return 0;
+  uint32_t today = localDateKey();
+  if (source != INV_WRITE_MANUAL && today == 0) return 0;
+  InverterWriteStats w;
+  inverter_get_write_stats(&w);
+  int left = (int)WR_DAILY_CAP[source] - (int)w.today[source];
+  return left > 0 ? left : 0;
+}
+
+InverterWriteResult inverter_write_setting(const char* cmd, InverterWriteSource source,
+                                           String* resp) {
+  if (!cmd || source >= INV_WRITE_SOURCE_COUNT) return INV_WRITE_REFUSED;
+  bool automatic = source != INV_WRITE_MANUAL;
+  uint32_t today = localDateKey();
+  uint32_t now = millis();
+
+  InverterWriteStats w = g_wr;
+  write_stats_roll(w, today);
+  uint16_t used = w.today[source];
+  const char* refusal = nullptr;
+  if (automatic && today == 0) {
+    refusal = "clock not set";
+  } else if (w.today[source] >= WR_DAILY_CAP[source]) {
+    refusal = "daily limit reached";
+  } else if (automatic && w.last_write_ms != 0
+             && now - w.last_write_ms < INVERTER_AUTO_WRITE_SPACING_MS) {
+    return INV_WRITE_REFUSED;  // passes by itself, not worth a log line
+  }
+
+  if (!refusal) {
+    // Counted and stored before the command goes out: a crash in between must
+    // not lose the count.
+    w.total++;
+    w.today[source]++;
+    w.last_write_ms = now ? now : 1;
+    if (!write_stats_store(w)) {
+      if (automatic) {
+        refusal = "write counter not stored";
+      } else {
+        printWarning("[INV] write counter not stored (NVS), %s sent anyway", cmd);
+      }
+    }
+  }
+  if (refusal) {
+    uint32_t key = today ? today : 1;
+    if (g_wr_refusal_logged[source] != key) {
+      g_wr_refusal_logged[source] = key;
+      printWarning("[INV] %s refused for %s: %s (%u sent today)", cmd,
+                   WR_SOURCE_NAME[source], refusal, (unsigned)used);
+    }
+    return INV_WRITE_REFUSED;
+  }
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  g_wr = w;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+
+  String answer;
+  bool sent = send_command_and_get_payload(String(cmd), answer);
+  bool ack = sent && answer == "ACK";
+  printInfo("[INV] setting write %s by %s -> %s (%u today for it, %u total)", cmd,
+            WR_SOURCE_NAME[source], sent ? answer.c_str() : "NO_RESPONSE",
+            (unsigned)w.today[source], (unsigned)w.total);
+  if (resp) *resp = sent ? answer : String();
+  if (!sent) return INV_WRITE_NO_RESPONSE;
+  return ack ? INV_WRITE_ACK : INV_WRITE_NAK;
 }
 
 bool inverter_get_mode(char* out_code, char* out_name, size_t name_cap) {

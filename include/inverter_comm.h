@@ -102,8 +102,64 @@ struct InverterConfig {
 // values nobody actually read.
 bool inverter_get_config(InverterConfig* out);
 
-// Send an arbitrary command (e.g. "QPIRI", "QFLAG") synchronously and return the
-// response payload (contents inside '(' .. , without frame/CRC). Blocks up to ~1s
-// and is serialized against the background poll task. Returns false on
-// timeout/CRC mismatch. Intended for on-demand reads, not periodic polling.
+// Send a query (a command starting with 'Q', e.g. "QPIRI", "QFLAG") synchronously
+// and return the response payload (contents inside '(' .. , without frame/CRC).
+// Blocks up to ~1s and is serialized against the background poll task. Returns
+// false on timeout/CRC mismatch, and for anything that is not a query: settings
+// go through inverter_write_setting(). Intended for on-demand reads, not
+// periodic polling.
 bool inverter_query_raw(const char* cmd, String& out_payload);
+
+// Read QPIRI now and update the snapshot behind inverter_get_config(). Blocks
+// up to ~1 s. For callers that must not act on a five-minute-old value.
+bool inverter_refresh_config();
+
+// QPIWS a17 "EEPROM fault", read with every QPIRI: 1 set, 0 clear, -1 not read
+// yet.
+int inverter_eeprom_fault();
+
+// --- Settings writes ---
+// Every command that changes a setting lands in the inverter's EEPROM, whose
+// endurance is unknown. inverter_write_setting() is the only way to send one:
+// it counts each command sent and caps what each source may write per day. The
+// counters live in NVS, so a reboot does not refill the budget.
+// See doc/todo/010-ccl-charge-boost.md.
+enum InverterWriteSource : uint8_t {
+  INV_WRITE_MANUAL = 0,  // settings page
+  INV_WRITE_SOC_GUARD,
+  INV_WRITE_BOOST,
+  INV_WRITE_SOURCE_COUNT
+};
+
+enum InverterWriteResult : uint8_t {
+  INV_WRITE_ACK = 0,
+  INV_WRITE_NAK,          // sent, answered with anything but ACK
+  INV_WRITE_NO_RESPONSE,  // sent, no valid answer
+  INV_WRITE_REFUSED       // not sent: daily cap, spacing, clock not set, NVS
+};
+
+#define INVERTER_WRITES_PER_DAY_MANUAL 30
+#define INVERTER_WRITES_PER_DAY_SOC_GUARD 4
+#define INVERTER_WRITES_PER_DAY_BOOST 4
+// Gap after any settings write before automation may send the next one.
+#define INVERTER_AUTO_WRITE_SPACING_MS 60000
+
+struct InverterWriteStats {
+  uint32_t total;  // commands sent since the counter exists
+  uint32_t day;    // yyyymmdd the per-source counts belong to, 0 = none yet
+  uint16_t today[INV_WRITE_SOURCE_COUNT];
+  uint32_t last_write_ms;  // millis() of the last command sent, 0 = none this boot
+};
+
+// Send one settings command. A command that was sent counts whether or not it
+// was ACKed. Automation (every source but the settings page) is also refused
+// while the clock is not set and within INVERTER_AUTO_WRITE_SPACING_MS of the
+// previous write. `resp` receives the raw answer of a command that was sent.
+// Call from the main loop only.
+InverterWriteResult inverter_write_setting(const char* cmd, InverterWriteSource source,
+                                           String* resp = nullptr);
+
+// Commands `source` may still send today.
+int inverter_writes_left_today(InverterWriteSource source);
+
+void inverter_get_write_stats(InverterWriteStats* out);

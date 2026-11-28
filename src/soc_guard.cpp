@@ -22,18 +22,20 @@ static bool write_lvd(float v, const char* why) {
   char cmd[16];
   snprintf(cmd, sizeof(cmd), "PSDV%.1f", v);
   String resp;
-  bool sent = inverter_query_raw(cmd, resp);
-  bool ack = sent && resp == "ACK";
+  InverterWriteResult r = inverter_write_setting(cmd, INV_WRITE_SOC_GUARD, &resp);
+  g.last_write_ok = r == INV_WRITE_ACK;
+  // Nothing was sent: the write budget logs that itself, once a day, and the
+  // next QPIRI read retries through the verification in soc_guard_tick().
+  if (r == INV_WRITE_REFUSED) return false;
   g.last_write_ms = millis();
   if (g.last_write_ms == 0) g.last_write_ms = 1;
-  g.last_write_ok = ack;
-  if (ack) {
+  if (g.last_write_ok) {
     printInfo("SoC guard: %s, %s -> ACK", why, cmd);
   } else {
     printWarning("SoC guard: %s, %s -> %s", why, cmd,
-                 sent ? resp.c_str() : "NO_RESPONSE");
+                 r == INV_WRITE_NAK ? resp.c_str() : "NO_RESPONSE");
   }
-  return ack;
+  return g.last_write_ok;
 }
 
 void soc_guard_init() {

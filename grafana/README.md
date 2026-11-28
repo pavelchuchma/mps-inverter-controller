@@ -24,6 +24,7 @@ a field renamed there breaks a panel here, and the two should move together.
 | `chajda-battery-can` | CAN broadcast via `pylontech_can.cpp` | metrics grid + events |
 | `chajda-can-link` | CAN link counters | once per flush (1 min) |
 | `chajda-boiler` | relay state and water temperatures | metrics grid |
+| `chajda-charge-boost` | charge boost mode and phase (`charge_boost.cpp`) | metrics grid + events |
 | `chajda-phone` | charger relay and phone status | metrics grid |
 
 See [`../doc/battery_can_data_spec.md`](../doc/battery_can_data_spec.md) for the

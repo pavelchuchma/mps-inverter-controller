@@ -39,7 +39,7 @@ const ROWS = [
     note: "Ostrovní režim: Solar → Battery (síť nemáš).",
     qpiri: { idx: 16, type: "enum", map: OUT_PRIORITY, code: "2" } },
   { id: "02", name: "Maximální nabíjecí proud (Solar + síť)", expected: "20 A",
-    note: "Celkový nabíjecí proud. Editovatelné — hodnoty z QMCHGCR.",
+    note: "Celkový nabíjecí proud. Editovatelné — hodnoty z QMCHGCR. Nabíjecí boost (níže) tento parametr přepíná mezi 20 A a hodnotou boostu.",
     qpiri: { idx: 14, type: "num", value: 20, unit: "A" },
     edit: { prefix: "MCHGC", kind: "curr" } },
   { id: "03", name: "Rozsah AC napětí vstupu", expected: "Přístroje (APL)",
@@ -444,6 +444,94 @@ function renderGuard(j) {
   btn.disabled = false;
   renderBoilerMode(j);
   renderBoilerMinSoc(j);
+  renderChargeBoost(j);
+}
+
+// ---- Charge boost (doc/todo/010-ccl-charge-boost.md) ----
+// From /status?full=1: chbm (mode 0 off / 1 shadow / 2 on), chba (boost A),
+// chbr (rest A), chbp (phase 0 unknown / 1 rest / 2 boosted / 3 foreign value),
+// chbf (fault latched), chbv (read-back pending), chbs (raise SoC), ewt / ewd
+// (settings commands sent to the inverter: total / today), eef (EEPROM fault).
+let chargeBoostMode = null;
+let chargeBoostA = null;
+
+function renderChargeBoost(j) {
+  if (j.chbm === undefined) return;
+  chargeBoostMode = Number(j.chbm);
+  chargeBoostA = Number(j.chba);
+  const phase = Number(j.chbp);
+  const boosted = phase === 2;
+  let text, cls;
+  if (j.chbf) {
+    text = "PORUCHA — měnič hodnotu nepřevzal, zkontroluj řádek 02 a zvol režim znovu"; cls = "err";
+  } else if (chargeBoostMode === 0) {
+    text = "Vypnuto"; cls = "";
+  } else if (phase === 0) {
+    text = "Čeká na první čtení měniče"; cls = "";
+  } else if (phase === 3) {
+    text = `Nezasahuje — měnič má jinou hodnotu než ${j.chbr} / ${chargeBoostA} A`; cls = "";
+  } else if (boosted) {
+    text = `BOOST — ${chargeBoostA} A` + (chargeBoostMode === 1 ? " (shadow, nezapsáno)" : ""); cls = "ok";
+  } else {
+    text = `Klid — ${j.chbr} A` + (chargeBoostMode === 1 ? " (shadow)" : ""); cls = "ok";
+  }
+  if (j.chbv) text += " (čeká na ověření zápisu)";
+  const status = document.getElementById("cb-status");
+  status.textContent = text;
+  status.className = "pill" + (cls ? " " + cls : "");
+
+  document.querySelectorAll(".cb-btn").forEach((b) => {
+    // A latched fault shows no mode as selected: any click clears it.
+    b.setAttribute("aria-pressed", String(!j.chbf && Number(b.dataset.m) === chargeBoostMode));
+    b.disabled = false;
+  });
+  document.querySelectorAll(".ca-btn").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.a) === chargeBoostA));
+    b.disabled = boosted || !!j.chbv;
+  });
+  document.getElementById("cb-note").textContent =
+    `Při SoC ≤ ${j.chbs} %, CCL ≥ ${chargeBoostA} A a nabíjení 5 minut na limitu zvedne ESP ` +
+    `nabíjecí proud (řádek 02) z ${j.chbr} na ${chargeBoostA} A. Vrátí ho, až CCL klesne pod ` +
+    `${chargeBoostA} A (kolem 70 % SoC), při alarmu BMS nebo výpadku CAN. Nejvýš jedno zvednutí denně.`;
+  document.getElementById("cb-writes").textContent =
+    `Zápisy nastavení do měniče (EEPROM): dnes ${j.ewd}, celkem ${j.ewt}` +
+    (j.eef === true ? " — MĚNIČ HLÁSÍ PORUCHU EEPROM" : "") + ".";
+}
+
+async function setChargeBoostMode(mode) {
+  const msgs = [
+    "Vypnout nabíjecí boost? Pokud právě běží, ESP vrátí nabíjecí proud na klidovou hodnotu.",
+    "Přepnout boost do režimu shadow? Jen loguje, co by zapsal, do měniče nepíše.",
+    "Zapnout nabíjecí boost? ESP bude při nízkém SoC zvedat nabíjecí proud měniče (zápis do jeho EEPROM).",
+  ];
+  if (!confirm(msgs[mode])) return;
+  document.querySelectorAll(".cb-btn").forEach((b) => { b.disabled = true; });
+  await postCmd("set_charge_boost_mode", mode);
+  await loadGuard();
+}
+
+async function setChargeBoostA(amps) {
+  if (amps === chargeBoostA) return;
+  if (!confirm(`Změnit proud při boostu z ${chargeBoostA} na ${amps} A?`)) return;
+  document.querySelectorAll(".ca-btn").forEach((b) => { b.disabled = true; });
+  await postCmd("set_charge_boost_a", amps);
+  await loadGuard();
+}
+
+// POST one /cmd command; an error reply is shown, never thrown.
+async function postCmd(name, value) {
+  try {
+    const resp = await fetch("/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "cmd", name, value }),
+    });
+    if (!resp.ok) { alert("HTTP chyba " + resp.status); return; }
+    const j = await resp.json();
+    if (j.ok === false) alert("Odmítnuto: " + (j.msg || j.code || "?"));
+  } catch (e) {
+    alert("Chyba: " + e);
+  }
 }
 
 // ---- Boiler: mode toggle + power buttons ----
@@ -585,5 +673,11 @@ document.querySelectorAll(".ms-btn").forEach((b) => {
 });
 document.querySelectorAll(".bp-btn").forEach((b) => {
   b.addEventListener("click", () => setBoilerPower(Number(b.dataset.p)));
+});
+document.querySelectorAll(".cb-btn").forEach((b) => {
+  b.addEventListener("click", () => setChargeBoostMode(Number(b.dataset.m)));
+});
+document.querySelectorAll(".ca-btn").forEach((b) => {
+  b.addEventListener("click", () => setChargeBoostA(Number(b.dataset.a)));
 });
 window.addEventListener("DOMContentLoaded", () => { load(); loadGuard(); });

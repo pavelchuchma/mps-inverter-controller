@@ -16,6 +16,7 @@
 #include "influx.h"
 #include "relay.h"
 #include "soc_guard.h"
+#include "charge_boost.h"
 #include "utils.h"
 #include <esp_system.h>
 #include <esp_heap_caps.h>
@@ -240,6 +241,10 @@ void setup() {
   // SoC guard: reads its switch from NVS; the first decision waits for the
   // first QPIRI read (INVERTER_CONFIG_FIRST_DELAY_MS) inside soc_guard_tick().
   soc_guard_init();
+
+  // Charge boost: reads its mode from NVS, off by default; like the SoC guard
+  // it does nothing before the first QPIRI read.
+  charge_boost_init();
 }
 
 
@@ -526,6 +531,7 @@ static Task tasks[] = {
   { 1000u,     0u, &task_update_boiler },
   { 1000u,     0u, &checkDisplayBacklightTimeout },
   { 1000u,     0u, &soc_guard_tick },
+  { 1000u,     0u, &charge_boost_tick },
   { 10000u,    0u, &tickPhoneCharger },
   { 30000u,    0u, &task_midnight_reboot },
   { 30000u,    0u, &task_wifi_health },
