@@ -10,8 +10,9 @@ created: 2026-11-28
 
 # Raise the inverter charge limit while the BMS allows it (CCL charge boost)
 
-> **Status 2026-11-29** — Parts A and B are committed (`5d1be6c`) and running
-> on the device since 2026-11-29 00:02 (firmware and `data/` web files). The
+> **Status 2026-11-29** — Parts A and B are committed (`5d1be6c`, stack fix
+> `d295070`) and running on the device since 2026-11-29 00:07 (firmware and
+> `data/` web files). The
 > boost is `off`; the firmware so far only counts settings writes.
 >
 > - ✅ Part A — write governor, SoC guard and `/inv_set` routed through it
@@ -23,10 +24,11 @@ created: 2026-11-28
 >   `QPIRI` and `QPIWS` read at 60 s (`eeprom_fault` false), phase `rest`,
 >   counters 0, new fields arriving in InfluxDB. Still to watch: the counters
 >   against the SoC guard's next writes.
-> - ⏳ Stack regression found on that first boot: the inverter task's headroom
+> - ✅ Stack regression found on that first boot: the inverter task's headroom
 >   at the first `QPIRI` fell from 3676 to 2708 B, because the compiler now
 >   inlined `parse_qpigs_payload()` into the task frame. Fixed in `d295070`
->   (`noinline`, task frame 1408 → 288 B). **Not flashed yet.**
+>   (`noinline`, task frame 1408 → 288 B), flashed 2026-11-29 00:07: headroom
+>   3824 B.
 > - ⬜ Grafana alerts on `eeprom_writes_today` and `eeprom_fault`: Grafana has no
 >   alert rules and no contact point yet, so there is nowhere to send them.
 > - ⬜ Rollout steps 2–3 below
