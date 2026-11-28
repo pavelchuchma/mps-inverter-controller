@@ -443,6 +443,7 @@ function renderGuard(j) {
   btn.textContent = sgEnabled ? "Vypnout guard" : "Zapnout guard";
   btn.disabled = false;
   renderBoilerMode(j);
+  renderBoilerMinSoc(j);
 }
 
 // ---- Boiler: mode toggle + power buttons ----
@@ -474,6 +475,41 @@ function renderBoilerMode(j) {
     : j.tr ? "cílová teplota dosažena"
     : !j.bo ? "fyzický termostat vypnul"
     : boilerManual ? "" : "výkon drží regulace";
+}
+
+// ---- Boiler: SoC floor for automatic heating ----
+// bms in /status?full=1. Above bms + 5 points the discharge rule tolerates 7 A
+// instead of 2 A (BOILER_DISCHARGE_HIGH_SOC_OFFSET in relay.cpp).
+let boilerMinSoc = null;
+
+function renderBoilerMinSoc(j) {
+  if (j.bms === undefined) return;
+  boilerMinSoc = Number(j.bms);
+  document.querySelectorAll(".ms-btn").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.s) === boilerMinSoc));
+    b.disabled = false;
+  });
+  document.getElementById("ms-note").textContent =
+    `Regulace pod ${boilerMinSoc} % boiler vypne a od ${boilerMinSoc} % ho může zapnout. ` +
+    `Nad ${boilerMinSoc + 5} % toleruje vybíjení baterie do 7 A, jinak do 2 A.`;
+}
+
+async function setBoilerMinSoc(pct) {
+  if (pct === boilerMinSoc) return;
+  const from = boilerMinSoc == null ? "" : ` z ${boilerMinSoc} %`;
+  if (!confirm(`Změnit minimální SoC pro boiler${from} na ${pct} %?`)) return;
+  document.querySelectorAll(".ms-btn").forEach((b) => { b.disabled = true; });
+  try {
+    const resp = await fetch("/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "cmd", name: "set_boiler_min_soc", value: pct }),
+    });
+    if (!resp.ok) alert("HTTP chyba " + resp.status);
+  } catch (e) {
+    alert("Chyba: " + e);
+  }
+  await loadGuard();
 }
 
 async function setBoilerPower(level) {
@@ -544,6 +580,9 @@ document.getElementById("refresh").addEventListener("click", () => { load(); loa
 document.getElementById("update").addEventListener("click", doUpdate);
 document.getElementById("sg-toggle").addEventListener("click", toggleGuard);
 document.getElementById("bm-toggle").addEventListener("click", toggleBoilerManual);
+document.querySelectorAll(".ms-btn").forEach((b) => {
+  b.addEventListener("click", () => setBoilerMinSoc(Number(b.dataset.s)));
+});
 document.querySelectorAll(".bp-btn").forEach((b) => {
   b.addEventListener("click", () => setBoilerPower(Number(b.dataset.p)));
 });

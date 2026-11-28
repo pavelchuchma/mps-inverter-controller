@@ -116,6 +116,15 @@ bool setBoilerTargetTemp(uint8_t celsius);   // false when out of range
 uint8_t getBoilerTargetTemp();
 bool isBoilerTargetReached();
 
+// Battery SoC floor for automatic heating (see doc/todo/009-boiler-min-soc-config.md).
+// Below it Auto keeps the boiler OFF; above floor + 5 points the discharge rule
+// tolerates the larger limit. Manual mode ignores it. Persisted in NVS on change.
+static constexpr uint8_t BOILER_MIN_SOC_MIN = 40;
+static constexpr uint8_t BOILER_MIN_SOC_MAX = 90;
+static constexpr uint8_t BOILER_MIN_SOC_DEFAULT = 70;
+bool setBoilerMinSoc(uint8_t pct);   // false when out of range
+uint8_t getBoilerMinSoc();
+
 // Sticky fault state. Set by emergencyShutdown() when relay B's commanded
 // state disagrees with the verifier sensor. Cleared only by reboot.
 // While set, setBoilerPower() and tickBoiler() are no-ops.

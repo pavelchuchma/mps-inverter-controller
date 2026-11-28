@@ -20,23 +20,26 @@ static constexpr uint8_t STATE_BITS[4] = {
 static constexpr uint16_t RELAY_SETTLE_MS = 30;  // spec ≥ 30 ms
 static constexpr uint16_t RELAY_B_VERIFY_TIMEOUT_MS = 1000;  // opto + RC filter can be slow
 
-// NVS home of the persisted mode flag (see setBoilerManual()) and the target
-// temperature (see setBoilerTargetTemp()). Two plain values, no struct.
+// NVS home of the persisted mode flag (see setBoilerManual()), the target
+// temperature (see setBoilerTargetTemp()) and the SoC floor (see
+// setBoilerMinSoc()). Plain values, no struct.
 static const char* const NVS_NAMESPACE = "boiler";
 static const char* const NVS_KEY_MANUAL = "manual";
 static const char* const NVS_KEY_TARGET = "tgt";
+static const char* const NVS_KEY_MIN_SOC = "minsoc";
 
 // The boiler heats primarily from PV surplus. Discharge is read directly from the
 // battery's CAN broadcast (signed current, + charge / - discharge). Current below the
 // (SoC-dependent) limit counts as "discharging" and steps the boiler down. The limit
 // also doubles as a deadband around idle so noise near zero does not trip a step-down.
-// When the battery is well charged (SoC > BOILER_DISCHARGE_HIGH_SOC) there is enough
-// reserve to let the boiler use it as a buffer, so a larger discharge is tolerated and
-// the boiler holds a higher stage through brief PV shortfalls. At lower SoC stay
-// conservative so the boiler does not drag the battery down.
+// When the battery is well charged (SoC > boilerMinSoc + BOILER_DISCHARGE_HIGH_SOC_OFFSET)
+// there is enough reserve to let the boiler use it as a buffer, so a larger discharge
+// is tolerated and the boiler holds a higher stage through brief PV shortfalls. At
+// lower SoC stay conservative so the boiler does not drag the battery down.
 static constexpr float BOILER_DISCHARGE_A = 2.0f;       // base limit (lower SoC)
 static constexpr float BOILER_DISCHARGE_HIGH_A = 7.0f;  // limit when well charged
-static constexpr int BOILER_DISCHARGE_HIGH_SOC = 75;    // SoC [%] above which HIGH applies
+// HIGH applies above the SoC floor (boilerMinSoc) plus this many percentage points.
+static constexpr int BOILER_DISCHARGE_HIGH_SOC_OFFSET = 5;
 // Discharge must persist this long before the boiler steps down one level. A brief
 // spike must not trip it, so require this much continuous discharge.
 static constexpr uint32_t BOILER_DISCHARGE_OFF_MS = 10000;
@@ -50,8 +53,8 @@ static constexpr int BOILER_OVERLOAD_W = 5000;
 // every INVERTER_POLL_INTERVAL_MS, so wait one refresh period + 1 s to ride out
 // a single transient spike between polls.
 static constexpr uint32_t BOILER_OVERLOAD_OFF_MS = INVERTER_POLL_INTERVAL_MS + 1000;
-// Conditions under which a step up is allowed (PV surplus is plausible).
-static constexpr int BOILER_RAISE_MIN_SOC = 70;         // battery SOC [%]
+// Conditions under which a step up is allowed (PV surplus is plausible). The
+// battery SoC floor is configurable (boilerMinSoc, see setBoilerMinSoc()).
 // PV input voltage marking plausible surplus [V]. Kept below the no-load MPP so
 // the boiler can still bootstrap (OFF->500W) on hot days, when a high cell
 // temperature depresses panel voltage into the ~330 V range even in good sun.
@@ -80,8 +83,8 @@ static constexpr uint32_t BOILER_MORNING_REARM_MS = 60UL * 60 * 1000;  // 1 h
 // All battery signals come from the Pylontech CAN link (pylontech_can.h): SoC from
 // 0x355, voltage and current from 0x356. Neither the console link nor the
 // inverter's battery fields are used for boiler control. Two SoC bands:
-//   < BOILER_RAISE_MIN_SOC -> boiler OFF (let the battery recharge)
-//   >= BOILER_RAISE_MIN_SOC -> step up via either path; the discharge rule caps it:
+//   < boilerMinSoc -> boiler OFF (let the battery recharge)
+//   >= boilerMinSoc -> step up via either path; the discharge rule caps it:
 //     A) charge surplus  - the battery is accepting charge, so charge power is a
 //        direct surplus signal (fast, margin-limited).
 //     B) throttled surplus - near full the inverter floats and throttles the MPPT,
@@ -212,6 +215,11 @@ static volatile bool targetReached = false;
 static int8_t tankTempValid = -1;
 static uint32_t firstTankEvalMs = 0;  // millis() of the first evaluation (0 = none yet)
 
+// Battery SoC floor for automatic heating (see relay.h). Loaded from NVS in
+// boilerRelayInit(), written by setBoilerMinSoc(); read by autoRegulate() and the
+// status JSON / InfluxDB sampler.
+static volatile uint8_t boilerMinSoc = BOILER_MIN_SOC_DEFAULT;
+
 static inline bool isCommandedRelayBHigh(BoilerPower p) {
   return STATE_BITS[p] & 0b010;
 }
@@ -269,6 +277,7 @@ void boilerRelayInit() {
   prefs.begin(NVS_NAMESPACE, true);
   boilerManual = prefs.getBool(NVS_KEY_MANUAL, false);
   uint8_t tgt = prefs.getUChar(NVS_KEY_TARGET, BOILER_TARGET_DEFAULT_C);
+  uint8_t minSoc = prefs.getUChar(NVS_KEY_MIN_SOC, BOILER_MIN_SOC_DEFAULT);
   prefs.end();
   if (boilerManual) printInfo("Boiler mode Manual restored from NVS, target OFF");
   // Clamp a corrupt value rather than trusting it; "reached" is recomputed from
@@ -276,6 +285,9 @@ void boilerRelayInit() {
   boilerTargetTempC = (tgt < BOILER_TARGET_MIN_C || tgt > BOILER_TARGET_MAX_C)
                         ? BOILER_TARGET_DEFAULT_C : tgt;
   printInfo("Boiler target temp %u C (NVS)", (unsigned)boilerTargetTempC);
+  boilerMinSoc = (minSoc < BOILER_MIN_SOC_MIN || minSoc > BOILER_MIN_SOC_MAX)
+                   ? BOILER_MIN_SOC_DEFAULT : minSoc;
+  printInfo("Boiler min SoC %u %% (NVS)", (unsigned)boilerMinSoc);
 }
 
 // Virtual thermostat: recompute targetReached from the two tank sensors with a
@@ -353,6 +365,27 @@ uint8_t getBoilerTargetTemp() {
 
 bool isBoilerTargetReached() {
   return targetReached;
+}
+
+bool setBoilerMinSoc(uint8_t pct) {
+  if (pct < BOILER_MIN_SOC_MIN || pct > BOILER_MIN_SOC_MAX) return false;
+  if (pct == boilerMinSoc) return true;
+  printInfo("Boiler min SoC %u -> %u %% (Web UI)", (unsigned)boilerMinSoc, (unsigned)pct);
+  influx_log_event();
+  boilerMinSoc = pct;
+
+  Preferences prefs;
+  if (prefs.begin(NVS_NAMESPACE, false)) {
+    prefs.putUChar(NVS_KEY_MIN_SOC, pct);
+    prefs.end();
+  } else {
+    printWarning("Boiler min SoC: NVS open failed, value not persisted");
+  }
+  return true;
+}
+
+uint8_t getBoilerMinSoc() {
+  return boilerMinSoc;
 }
 
 // Set the commanded power target, logging the change (with reason) to the app
@@ -485,8 +518,9 @@ static void autoRegulate(uint32_t now) {
   // Rule 2: sustained battery discharge -> step down one level. A brief spike
   // must not trip it, so require BOILER_DISCHARGE_OFF_MS of continuous discharge.
   // CAN current is signed (+ charge / - discharge). Tolerate a larger discharge
-  // while the battery is well charged (see BOILER_DISCHARGE_HIGH_SOC).
-  float dischargeLimitA = (b.soc > BOILER_DISCHARGE_HIGH_SOC)
+  // while the battery is well charged (see BOILER_DISCHARGE_HIGH_SOC_OFFSET).
+  uint8_t minSoc = boilerMinSoc;
+  float dischargeLimitA = (b.soc > minSoc + BOILER_DISCHARGE_HIGH_SOC_OFFSET)
                             ? BOILER_DISCHARGE_HIGH_A : BOILER_DISCHARGE_A;
   bool discharging = b.current_a < -dischargeLimitA;
   if (discharging && !battDischarging) {
@@ -512,7 +546,7 @@ static void autoRegulate(uint32_t now) {
   }
 
   // SoC bands (battery SoC straight from the CAN 0x355 frame).
-  if (b.soc < BOILER_RAISE_MIN_SOC) {
+  if (b.soc < minSoc) {
     // Below the floor: keep the boiler off so the battery can recharge.
     setBoilerTarget(BOILER_OFF, "battery SOC low");
   } else if (targetPower < BOILER_2000W) {

@@ -180,6 +180,9 @@ static String makeStatusJson(bool full) {
   doc["chv"] = can.charge_v;
   doc["soh"] = can.soh;
 
+  // ---- Boiler SoC floor (settings page) ----
+  doc["bms"] = getBoilerMinSoc();
+
   // ---- Mobile charger / SoC guard ----
   doc["co"]  = isMobileChargerOn();
   // SoC guard (doc/todo/007-soc-guard-cutoff.md): switch, armed state, the
@@ -293,6 +296,18 @@ static String handleCommand(JsonDocument& doc) {
     auditLog("boiler target temperature set to %d C", val);
     char msg[32];
     snprintf(msg, sizeof(msg), "Boiler target %d C", val);
+    return makeAckJson(msg);
+  }
+
+  if (strcmp(name, "set_boiler_min_soc") == 0) {
+    int val = doc["value"].as<int>();
+    if (val < BOILER_MIN_SOC_MIN || val > BOILER_MIN_SOC_MAX ||
+        !setBoilerMinSoc((uint8_t)val)) {
+      return makeErrJson("bad_value", "boiler min SoC must be 40..90");
+    }
+    auditLog("boiler min SoC set to %d %%", val);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "Boiler min SoC %d %%", val);
     return makeAckJson(msg);
   }
 
