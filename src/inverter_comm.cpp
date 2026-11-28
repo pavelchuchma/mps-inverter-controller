@@ -320,7 +320,9 @@ static void parse_qmod_payload(const String& p) {
 // Parse QPIGS payload tokens and update g_inverter_status.
 // Returns true on a complete, stored set; false on a partial/garbled payload
 // (in which case the last good values are left untouched).
-static bool parse_qpigs_payload(const String& p) {
+// Not inlined: toks[] is ~1 kB and would otherwise sit in inverter_task's frame
+// for good, under every other call the task makes.
+__attribute__((noinline)) static bool parse_qpigs_payload(const String& p) {
   // Tokens separated by a single space
   const int MAX_TOK = 64;
   String toks[MAX_TOK];
