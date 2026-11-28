@@ -10,20 +10,26 @@ created: 2026-11-28
 
 # Raise the inverter charge limit while the BMS allows it (CCL charge boost)
 
-> **Status 2026-11-28** — Parts A and B are implemented in the working tree
-> (firmware and `data/` web files), built, and tested on the host; nothing is
-> committed, flashed or uploaded yet. The boost defaults to `off`, so the new
-> firmware only adds the write counters until a mode is chosen.
+> **Status 2026-11-29** — Parts A and B are committed (`5d1be6c`) and running
+> on the device since 2026-11-29 00:02 (firmware and `data/` web files). The
+> boost is `off`; the firmware so far only counts settings writes.
 >
 > - ✅ Part A — write governor, SoC guard and `/inv_set` routed through it
 > - ✅ Part B — boost state machine, settings page, `/status`, InfluxDB
 > - ✅ Grafana dashboard (version 46, 2026-11-28): panel "Zápisy nastavení do
 >   měniče (EEPROM)" with a line at 6 a day; boost active / boost fault /
->   inverter EEPROM fault added to the controller state timeline. Empty until
->   the firmware is flashed.
+>   inverter EEPROM fault added to the controller state timeline.
+> - ⏳ Rollout step 1 (Part A alone, boost off): first boot clean, first
+>   `QPIRI` and `QPIWS` read at 60 s (`eeprom_fault` false), phase `rest`,
+>   counters 0, new fields arriving in InfluxDB. Still to watch: the counters
+>   against the SoC guard's next writes.
+> - ⏳ Stack regression found on that first boot: the inverter task's headroom
+>   at the first `QPIRI` fell from 3676 to 2708 B, because the compiler now
+>   inlined `parse_qpigs_payload()` into the task frame. Fixed in `d295070`
+>   (`noinline`, task frame 1408 → 288 B). **Not flashed yet.**
 > - ⬜ Grafana alerts on `eeprom_writes_today` and `eeprom_fault`: Grafana has no
 >   alert rules and no contact point yet, so there is nowhere to send them.
-> - ⬜ Rollout steps 1–3 below
+> - ⬜ Rollout steps 2–3 below
 >
 > Where the code differs from the text below is marked ✅/❌ at each item.
 
@@ -248,6 +254,9 @@ the repo), 2026-11-28:
 
 Not verified: anything on the real inverter — that `MCHGC040` is accepted, how
 long it takes to show in `QPIRI`, and the `QPIWS` poll in the inverter task.
+
+✅ 2026-11-29: the `QPIWS` poll works on the device (a17 read as clear). The
+other two wait for the first real boost.
 
 ## Open questions
 
