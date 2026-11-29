@@ -221,6 +221,13 @@ function render(j) {
   } else if (!inputOn) {
     st.textContent = "vypnul fyzický termostat";
     note.innerHTML = low == null ? "" : `spodní teplota <b class="num">${low}°</b>, fyzický termostat je nastavený níž`;
+  } else if (j.bblk === "fullchg") {
+    // Auto holds the boiler off until the BMS clears its full-charge request at 97 %.
+    st.textContent = "blokováno – baterie žádá plné nabití";
+    note.textContent = "baterie 30 dní nedosáhla 97 %, ohřev až po nabití na 97 %";
+  } else if (j.bblk === "soc") {
+    st.textContent = "blokováno – nízké nabití baterie";
+    note.innerHTML = j.bms == null ? "" : `ohřev až od <b class="num">${Number(j.bms)} %</b> nabití baterie`;
   } else {
     // Heat is requested; whether it flows depends on the regulation (surplus) or the held power.
     // Without both sensors the target is out of action and the tank heats up to the physical thermostat.
@@ -228,7 +235,7 @@ function render(j) {
     note.innerHTML = low == null ? "teplota není k dispozici, hřeje po fyzický termostat"
       : `spodní teplota <b class="num">${low}°</b>, chybí <b class="num">${Math.max(1, target - low)}°</b>`;
   }
-  st.classList.toggle("on", target != null && !reached && inputOn);
+  st.classList.toggle("on", target != null && !reached && inputOn && !j.bblk);
   // Without both temperatures the target has no effect, so the buttons are locked
   // (the stored target stays highlighted).
   document.querySelectorAll(".tgt-btn").forEach((btn) => {

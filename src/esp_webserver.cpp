@@ -134,6 +134,11 @@ static String makeStatusJson(bool full) {
   doc["tr"]  = isBoilerTargetReached(); // true = tank at target, heating blocked
   doc["bf"]  = isBoilerFault();
   doc["bfr"] = getBoilerFaultReason() ? getBoilerFaultReason() : "";
+  // Auto block reason: "soc" (below the SoC floor bms), "fullchg" (BMS full
+  // charge request), "" otherwise.
+  BoilerAutoBlock blk = getBoilerAutoBlock();
+  doc["bblk"] = blk == BOILER_BLOCK_SOC_LOW ? "soc" : blk == BOILER_BLOCK_FULL_CHARGE ? "fullchg" : "";
+  doc["bms"] = getBoilerMinSoc();
   // Main page flow diagram: house consumption, inverter mode name and the SoC
   // guard marker on the battery bar.
   doc["aw"]  = s.ac_active_w;
@@ -180,9 +185,6 @@ static String makeStatusJson(bool full) {
   doc["dcl"] = can.dcl_a;
   doc["chv"] = can.charge_v;
   doc["soh"] = can.soh;
-
-  // ---- Boiler SoC floor (settings page) ----
-  doc["bms"] = getBoilerMinSoc();
 
   // ---- Mobile charger / SoC guard ----
   doc["co"]  = isMobileChargerOn();

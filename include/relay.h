@@ -125,6 +125,16 @@ static constexpr uint8_t BOILER_MIN_SOC_DEFAULT = 70;
 bool setBoilerMinSoc(uint8_t pct);   // false when out of range
 uint8_t getBoilerMinSoc();
 
+// Why Auto holds the boiler OFF regardless of PV surplus: the SoC floor above,
+// or the BMS "request full charge" flag (doc/todo/001). NONE in Manual mode and
+// whenever a force-off or fault keeps autoRegulate() from running.
+enum BoilerAutoBlock : uint8_t {
+  BOILER_BLOCK_NONE,
+  BOILER_BLOCK_SOC_LOW,
+  BOILER_BLOCK_FULL_CHARGE,
+};
+BoilerAutoBlock getBoilerAutoBlock();
+
 // Sticky fault state. Set by emergencyShutdown() when relay B's commanded
 // state disagrees with the verifier sensor. Cleared only by reboot.
 // While set, setBoilerPower() and tickBoiler() are no-ops.

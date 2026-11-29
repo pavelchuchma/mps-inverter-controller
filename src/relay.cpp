@@ -220,6 +220,11 @@ static uint32_t firstTankEvalMs = 0;  // millis() of the first evaluation (0 = n
 // status JSON / InfluxDB sampler.
 static volatile uint8_t boilerMinSoc = BOILER_MIN_SOC_DEFAULT;
 
+// Why Auto keeps the boiler off despite a heat request (see relay.h). Written by
+// autoRegulate(), cleared by tickBoiler() on the paths where Auto does not run; read by
+// the status JSON.
+static volatile BoilerAutoBlock autoBlock = BOILER_BLOCK_NONE;
+
 static inline bool isCommandedRelayBHigh(BoilerPower p) {
   return STATE_BITS[p] & 0b010;
 }
@@ -472,7 +477,7 @@ static bool batteryDataFresh(uint32_t now) {
 // mid-B-verify).
 // Snapshots the inverter data once, updates the morning gate and applies the
 // rules in priority order: AC overload (OFF) > battery discharge (one step down)
-// > PV surplus (one step up).
+// > SoC floor / BMS full charge request (OFF) > PV surplus (one step up).
 static void autoRegulate(uint32_t now) {
   InverterState s;
   inverter_get_status(&s);
@@ -532,6 +537,19 @@ static void autoRegulate(uint32_t now) {
   bool sustainedDischarge = battDischarging &&
                             (now - dischargeStartMs >= BOILER_DISCHARGE_OFF_MS);
 
+  // BMS "request full charge" (0x35C bit 3): SoC has not reached 97 % for 30
+  // days. Battery calibration wins over hot water, so the boiler stays off until
+  // the BMS clears it at SoC >= 97 %. Fail-open: a stale 0x35C group is ignored.
+  bool fullChargeReq = b.requests_ts_ms != 0 &&
+                       (now - b.requests_ts_ms) <= BOILER_BATT_MAX_AGE_MS &&
+                       can_full_charge_requested(b.request_flags);
+
+  // Evaluated before the rules below so the reported block reason does not
+  // depend on which rule acts in this tick.
+  bool socLow = b.soc < minSoc;
+  autoBlock = socLow ? BOILER_BLOCK_SOC_LOW
+            : fullChargeReq ? BOILER_BLOCK_FULL_CHARGE : BOILER_BLOCK_NONE;
+
   // Rule 1 (overload) and Rule 2 (discharge) apply in every band and take
   // priority over any step up.
   if (sustainedOverload) {
@@ -546,9 +564,11 @@ static void autoRegulate(uint32_t now) {
   }
 
   // SoC bands (battery SoC straight from the CAN 0x355 frame).
-  if (b.soc < minSoc) {
+  if (socLow) {
     // Below the floor: keep the boiler off so the battery can recharge.
     setBoilerTarget(BOILER_OFF, "battery SOC low");
+  } else if (fullChargeReq) {
+    setBoilerTarget(BOILER_OFF, "BMS full charge request");
   } else if (targetPower < BOILER_2000W) {
     // At/above the floor two independent step-up paths can raise the boiler; the
     // discharge rule above caps any overshoot. "Up" is optimistic, "down" is guarded.
@@ -617,7 +637,10 @@ void tickBoiler() {
   // while faulted so the reported state stays live.
   updateTargetReached();
 
-  if (boilerFault) return;
+  if (boilerFault) {
+    autoBlock = BOILER_BLOCK_NONE;
+    return;
+  }
 
   // Mains absent at A.COM (no heating possible, no AC for the opto to detect),
   // tank at its target (virtual thermostat, same semantics as the physical one),
@@ -635,6 +658,7 @@ void tickBoiler() {
     // (falls through to the settle/step block). Reset the auto trackers so we
     // do not act on stale timing when normal operation resumes.
     waitingForRelayBVerify = false;
+    autoBlock = BOILER_BLOCK_NONE;
     setBoilerTarget(BOILER_OFF, forceOffReason);
     overloading = false;
     battDischarging = false;
@@ -665,8 +689,12 @@ void tickBoiler() {
     // debounce and adjust the target from inverter state. Manual holds the
     // commanded target instead; the force-offs above apply in both modes.
     relayBMismatchSinceMs = 0;
-    if (boilerManual) manualHold(now);
-    else autoRegulate(now);
+    if (boilerManual) {
+      autoBlock = BOILER_BLOCK_NONE;
+      manualHold(now);
+    } else {
+      autoRegulate(now);
+    }
   }
 
   if (now - lastStepMs < RELAY_SETTLE_MS) return;
@@ -693,6 +721,10 @@ void tickBoiler() {
 
 BoilerPower getBoilerPower() {
   return currentPower;
+}
+
+BoilerAutoBlock getBoilerAutoBlock() {
+  return autoBlock;
 }
 
 bool isBoilerFault() {
