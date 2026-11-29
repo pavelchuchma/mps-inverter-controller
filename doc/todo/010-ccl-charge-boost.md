@@ -13,7 +13,7 @@ created: 2026-11-28
 > **Status 2026-11-29** — Parts A and B are committed (`5d1be6c`, stack fix
 > `d295070`) and running on the device since 2026-11-29 00:07 (firmware and
 > `data/` web files). The
-> boost is `off`; the firmware so far only counts settings writes.
+> boost runs in `shadow`: it logs what it would write and writes nothing.
 >
 > - ✅ Part A — write governor, SoC guard and `/inv_set` routed through it
 > - ✅ Part B — boost state machine, settings page, `/status`, InfluxDB
@@ -31,7 +31,13 @@ created: 2026-11-28
 >   3824 B.
 > - ⬜ Grafana alerts on `eeprom_writes_today` and `eeprom_fault`: Grafana has no
 >   alert rules and no contact point yet, so there is nowhere to send them.
-> - ⬜ Rollout steps 2–3 below
+> - ⏳ Rollout step 2: `shadow` switched on 2026-11-29 00:09 (boost 40 A,
+>   inverter at rest). Collect the "would write" lines over a few sunny days.
+>   - 2026-11-29 (sunny): no raise, 0 writes. The night only took the battery
+>     from 70 to 61 %, so the SoC ≤ 60 % condition never held. Charging sat at
+>     the 20 A limit 09:18–10:03 (SoC 65 → 80 %), 15 min of it with CCL ≥ 40 A;
+>     95 % was reached at 11:07 anyway.
+> - ⬜ Rollout step 3
 >
 > Where the code differs from the text below is marked ✅/❌ at each item.
 
