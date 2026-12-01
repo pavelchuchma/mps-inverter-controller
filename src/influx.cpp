@@ -359,6 +359,41 @@ void influx_log_event() {
   xSemaphoreGive(eventMutex);
 }
 
+void influx_log_cells(const CellSnapshot& c, const char* reason, time_t ts) {
+  if (!eventMutex) return;  // called before influx_init
+  String line = "chajda-battery-cells,reason=";
+  line += reason;
+  line += ' ';
+  bool first = true;
+  char key[8];
+  for (int i = 0; i < BATTERY_CELLS; ++i) {
+    snprintf(key, sizeof(key), "c%02d_mv", i);
+    appendInt(line, first, key, c.mv[i]);
+  }
+  appendInt(line, first, "v_max_mv", c.v_max_mv);
+  appendInt(line, first, "v_min_mv", c.v_min_mv);
+  appendInt(line, first, "spread_mv", c.v_max_mv - c.v_min_mv);
+  appendInt(line, first, "max_id", c.max_id);
+  appendInt(line, first, "min_id", c.min_id);
+  appendFloat(line, first, "pack_v", c.pack_mv / 1000.0f);
+  appendFloat(line, first, "current_a", c.current_ma / 1000.0f);
+  appendInt(line, first, "soc_min", c.soc_min);
+  appendInt(line, first, "soc_max", c.soc_max);
+  appendInt(line, first, "soc_min_id", c.soc_min_id);
+  appendInt(line, first, "soc_lag_cnt", c.soc_lag_cnt);
+  appendInt(line, first, "mah_min", (long)c.mah_min);
+  appendInt(line, first, "mah_max", (long)c.mah_max);
+  appendInt(line, first, "mah_min_id", c.mah_min_id);
+  appendInt(line, first, "bal_mask", c.bal_mask);
+  char tsbuf[16];
+  snprintf(tsbuf, sizeof(tsbuf), " %ld\n", (long)ts);
+  line += tsbuf;
+
+  xSemaphoreTake(eventMutex, portMAX_DELAY);
+  pendingEvents += line;
+  xSemaphoreGive(eventMutex);
+}
+
 static void influx_task(void* arg) {
   (void)arg;
   String buf;

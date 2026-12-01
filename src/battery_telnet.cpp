@@ -1,4 +1,5 @@
 #include "battery_telnet.h"
+#include "battery_cells.h"
 #include "utils.h"
 #include <WiFi.h>
 #include <HardwareSerial.h>
@@ -166,6 +167,12 @@ static void run_session(WiFiClient& client) {
             timed_out ? "30 min cap" : "client disconnected");
 }
 
+// Abort callback for the cell reader. hasClient() accepts the pending socket
+// and keeps it for the next available(), so the client is not lost.
+static bool client_waiting() {
+  return g_telnet_server.hasClient();
+}
+
 static void telnet_task(void* arg) {
   (void)arg;
   // setNoDelay before begin(): the flag is applied to each socket as it is
@@ -175,6 +182,7 @@ static void telnet_task(void* arg) {
   for (;;) {
     WiFiClient client = g_telnet_server.available();
     if (!client) {
+      battery_cells_poll(Serial2, client_waiting);
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }

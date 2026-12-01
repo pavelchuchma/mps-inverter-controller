@@ -1,4 +1,6 @@
 #pragma once
+#include <time.h>
+#include "battery_cells.h"
 
 // Periodic metrics upload to InfluxDB 2.x.
 // Samples all web-UI values every METRICS_SAMPLE_INTERVAL_MS into a RAM buffer
@@ -14,3 +16,8 @@ void influx_init();
 // before a boiler power change for later debugging (the reason itself stays in
 // the app log). Safe to call from any task.
 void influx_log_event();
+
+// Queue one chajda-battery-cells point for the next flush, timestamped `ts`.
+// `reason` (top, float, low, alarm) becomes the point's tag. Safe to call from
+// any task.
+void influx_log_cells(const CellSnapshot& c, const char* reason, time_t ts);

@@ -1,0 +1,475 @@
+#include "battery_cells.h"
+#include "influx.h"
+#include "pylontech_can.h"
+#include "utils.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+// --- triggers ---
+// 51.8 V is 3.453 V/cell, where the spread starts to open. Float holds the
+// pack at 51.2-51.4 V, below the close threshold, so the window does not stay
+// open all afternoon. Must stay a few tenths below the inverter bulk voltage.
+#define CELLS_TOP_ON_V 51.8f
+#define CELLS_TOP_OFF_V 51.6f
+#define CELLS_TOP_CLOSE_MS (5UL * 60UL * 1000UL)
+#define CELLS_TOP_INTERVAL_MS (2UL * 60UL * 1000UL)
+#define CELLS_TOP_MAX_PER_DAY 30
+// The counters are re-based within ~5 min of float; the read waits for that.
+#define CELLS_FLOAT_DELAY_MS (15UL * 60UL * 1000UL)
+#define CELLS_FLOAT_MAX_A 3.0f
+#define CELLS_LOW_SOC 25
+#define CELLS_LOW_INTERVAL_MS (15UL * 60UL * 1000UL)
+#define CELLS_LOW_MAX_PER_DAY 20
+#define CELLS_ALARM_MAX_PER_DAY 10
+// Below this the pack counts as neither charging nor discharging.
+#define CELLS_IDLE_A 0.5f
+#define CELLS_EVAL_INTERVAL_MS 1000
+
+// --- console read ---
+#define CELLS_READ_TIMEOUT_MS 5000
+#define CELLS_ATTEMPTS 8
+#define CELLS_ATTEMPT_GAP_MS 2000
+#define CELLS_LINE_MAX 160
+#define CELLS_MV_MIN 2500
+#define CELLS_MV_MAX 3800
+// No clean captured frame had a cell more than 30 mV from the frame median.
+#define CELLS_MEDIAN_DEV_MV 60
+// Two frames agree within these; SoC and BAL must match exactly.
+#define CELLS_AGREE_MV 3
+#define CELLS_AGREE_MAH 100
+
+struct CellRow {
+  uint8_t idx;
+  uint16_t mv;
+  int32_t ma;
+  uint8_t soc;
+  uint32_t mah;
+  bool bal;
+};
+
+// Static rather than on the stack: only the telnet task uses them, and its
+// stack is small.
+static char g_line[CELLS_LINE_MAX];
+static CellSnapshot g_prev, g_cur;
+
+// A clean integer token: optional '-', then digits only, within [lo, hi].
+static bool parse_long(const char* t, long lo, long hi, long* out) {
+  const char* p = t;
+  if (*p == '-') p++;
+  if (!*p || strlen(p) > 9) return false;
+  for (; *p; ++p) {
+    if (!isdigit((unsigned char)*p)) return false;
+  }
+  long v = strtol(t, nullptr, 10);
+  if (v < lo || v > hi) return false;
+  *out = v;
+  return true;
+}
+
+static bool is_word(const char* t) {
+  if (!*t) return false;
+  for (; *t; ++t) {
+    if (!isalpha((unsigned char)*t)) return false;
+  }
+  return true;
+}
+
+// One table row, tokenized in place:
+//   idx volt curr tempr base volt.st curr.st temp.st SOC% coulomb mAH BAL
+static bool parse_row(char* line, CellRow& r) {
+  char* tok[13];
+  int n = 0;
+  char* save = nullptr;
+  for (char* t = strtok_r(line, " ", &save); t; t = strtok_r(nullptr, " ", &save)) {
+    if (n == 13) return false;
+    tok[n++] = t;
+  }
+  if (n != 12) return false;
+
+  long v;
+  if (!parse_long(tok[0], 0, BATTERY_CELLS - 1, &v)) return false;
+  r.idx = (uint8_t)v;
+  if (!parse_long(tok[1], CELLS_MV_MIN, CELLS_MV_MAX, &v)) return false;
+  r.mv = (uint16_t)v;
+  if (!parse_long(tok[2], -300000, 300000, &v)) return false;
+  r.ma = (int32_t)v;
+  if (!parse_long(tok[3], -40000, 100000, &v)) return false;
+  for (int i = 4; i < 8; ++i) {
+    if (!is_word(tok[i])) return false;
+  }
+  size_t len = strlen(tok[8]);
+  if (len < 2 || tok[8][len - 1] != '%') return false;
+  tok[8][len - 1] = '\0';
+  if (!parse_long(tok[8], 0, 100, &v)) return false;
+  r.soc = (uint8_t)v;
+  if (!parse_long(tok[9], 0, 200000, &v)) return false;
+  r.mah = (uint32_t)v;
+  if (strcmp(tok[10], "mAH") != 0) return false;
+  if (strcmp(tok[11], "Y") == 0) {
+    r.bal = true;
+  } else if (strcmp(tok[11], "N") == 0) {
+    r.bal = false;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+static int32_t median15(int32_t* v) {
+  for (int i = 1; i < BATTERY_CELLS; ++i) {
+    int32_t x = v[i];
+    int j = i - 1;
+    while (j >= 0 && v[j] > x) {
+      v[j + 1] = v[j];
+      j--;
+    }
+    v[j + 1] = x;
+  }
+  return v[BATTERY_CELLS / 2];
+}
+
+static bool is_blank(const char* s) {
+  for (; *s; ++s) {
+    if (*s != ' ') return false;
+  }
+  return true;
+}
+
+// Send 'bat' once and collect one frame into `f`. Valid only with exactly 15
+// valid rows, each index once, inside the table and no damaged line among
+// them. A line holding any byte outside 0x20-0x7E is damaged as a whole.
+static bool read_frame(Stream& s, CellSnapshot& f) {
+  while (s.available()) s.read();
+  s.print("bat\r");
+
+  int32_t ma[BATTERY_CELLS];
+  uint16_t seen = 0;
+  int rows = 0;
+  bool in_table = false;
+  size_t len = 0;
+  bool damaged = false;
+  memset(&f, 0, sizeof(f));
+
+  uint32_t start = millis();
+  while (millis() - start < CELLS_READ_TIMEOUT_MS) {
+    int b = s.read();
+    if (b < 0) {
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+    if (b == '\r') continue;
+    if (b != '\n') {
+      if (b < 0x20 || b > 0x7E) {
+        damaged = true;
+        b = '?'; // keeps the line a valid C string
+      }
+      if (len < CELLS_LINE_MAX - 1) {
+        g_line[len++] = (char)b;
+      } else {
+        damaged = true;
+      }
+      continue;
+    }
+
+    g_line[len] = '\0';
+    bool line_damaged = damaged;
+    len = 0;
+    damaged = false;
+    if (is_blank(g_line)) continue;
+
+    // Echo, '@' and the prompt come before the header and are skipped.
+    if (!in_table) {
+      if (strstr(g_line, "Battery")) in_table = true;
+      continue;
+    }
+    // The 15th row closes the frame; the trailer does not need to be clean.
+    CellRow r;
+    if (line_damaged || !parse_row(g_line, r) || (seen & (1u << r.idx))) return false;
+    seen |= 1u << r.idx;
+    f.mv[r.idx] = r.mv;
+    f.soc[r.idx] = r.soc;
+    f.mah[r.idx] = r.mah;
+    if (r.bal) f.bal_mask |= 1u << r.idx;
+    ma[r.idx] = r.ma;
+    if (++rows < BATTERY_CELLS) continue;
+
+    int32_t mv[BATTERY_CELLS];
+    for (int i = 0; i < BATTERY_CELLS; ++i) mv[i] = f.mv[i];
+    int32_t med = median15(mv);
+    for (int i = 0; i < BATTERY_CELLS; ++i) {
+      if (abs((int32_t)f.mv[i] - med) > CELLS_MEDIAN_DEV_MV) return false;
+    }
+    // The current differs by a digit between rows of one response.
+    f.current_ma = median15(ma);
+    return true;
+  }
+  return false;
+}
+
+// Row validation catches inserted garbage, not a substituted digit; a second
+// frame has to confirm the first.
+static bool frames_agree(const CellSnapshot& a, const CellSnapshot& b) {
+  if (a.bal_mask != b.bal_mask) return false;
+  for (int i = 0; i < BATTERY_CELLS; ++i) {
+    if (abs((int32_t)a.mv[i] - (int32_t)b.mv[i]) > CELLS_AGREE_MV) return false;
+    if (a.soc[i] != b.soc[i]) return false;
+    if (labs((long)a.mah[i] - (long)b.mah[i]) > CELLS_AGREE_MAH) return false;
+  }
+  return true;
+}
+
+static void derive(CellSnapshot& c) {
+  c.pack_mv = 0;
+  c.v_max_mv = c.v_min_mv = c.mv[0];
+  c.max_id = c.min_id = 0;
+  c.soc_min = c.soc_max = c.soc[0];
+  c.soc_min_id = 0;
+  c.mah_min = c.mah_max = c.mah[0];
+  c.mah_min_id = 0;
+  for (int i = 0; i < BATTERY_CELLS; ++i) {
+    c.pack_mv += c.mv[i];
+    if (c.mv[i] > c.v_max_mv) { c.v_max_mv = c.mv[i]; c.max_id = i; }
+    if (c.mv[i] < c.v_min_mv) { c.v_min_mv = c.mv[i]; c.min_id = i; }
+    if (c.soc[i] > c.soc_max) c.soc_max = c.soc[i];
+    if (c.soc[i] < c.soc_min) { c.soc_min = c.soc[i]; c.soc_min_id = i; }
+    if (c.mah[i] > c.mah_max) c.mah_max = c.mah[i];
+    if (c.mah[i] < c.mah_min) { c.mah_min = c.mah[i]; c.mah_min_id = i; }
+  }
+  c.soc_lag_cnt = 0;
+  for (int i = 0; i < BATTERY_CELLS; ++i) {
+    if (c.soc[i] < c.soc_max) c.soc_lag_cnt++;
+  }
+}
+
+enum ReadResult { READ_OK, READ_FAILED, READ_ABORTED };
+
+// Up to CELLS_ATTEMPTS frames, CELLS_ATTEMPT_GAP_MS apart, until two valid
+// ones agree; the later one goes to `out`.
+static ReadResult read_cells(Stream& s, bool (*abort)(), CellSnapshot& out,
+                             int* attempts, int* valid) {
+  bool have_prev = false;
+  *attempts = 0;
+  *valid = 0;
+  for (int a = 0; a < CELLS_ATTEMPTS; ++a) {
+    if (a > 0) {
+      for (uint32_t t = 0; t < CELLS_ATTEMPT_GAP_MS; t += 100) {
+        if (abort()) return READ_ABORTED;
+        vTaskDelay(pdMS_TO_TICKS(100));
+      }
+    }
+    if (abort()) return READ_ABORTED;
+    (*attempts)++;
+    if (!read_frame(s, g_cur)) continue;
+    (*valid)++;
+    if (have_prev && frames_agree(g_prev, g_cur)) {
+      out = g_cur;
+      derive(out);
+      return READ_OK;
+    }
+    g_prev = g_cur;
+    have_prev = true;
+  }
+  return READ_FAILED;
+}
+
+// --- trigger state ---
+// Only the telnet task touches it.
+static struct {
+  uint32_t last_eval_ms;
+  uint32_t day;
+  uint8_t top_reads, low_reads, alarm_reads;
+  uint16_t failures;
+
+  bool top_open;
+  bool top_below; // under CELLS_TOP_OFF_V since top_below_ms
+  uint32_t top_below_ms;
+  bool top_read_done; // a top read was attempted at last_top_ms
+  uint32_t last_top_ms;
+  bool top_best_valid; // read with the highest pack voltage this window
+  CellSnapshot top_best;
+
+  bool float_due;
+  uint32_t float_at_ms;
+
+  bool low_read_done;
+  uint32_t last_low_ms;
+  bool low_last_valid; // latest low read, logged when SoC recovers
+  CellSnapshot low_last;
+  int low_last_soc;
+
+  uint32_t protection, alarm; // last seen words, 0/0 at boot
+  bool logged_stack;
+} g;
+
+static void log_top_summary() {
+  const CellSnapshot& c = g.top_best;
+  printInfo("[CELLS] at top: %.2f V %.1f A, max %u mV (#%u), min %u mV (#%u), "
+            "spread %u mV, bal 0x%X",
+            c.pack_mv / 1000.0f, c.current_ma / 1000.0f, c.v_max_mv, c.max_id,
+            c.v_min_mv, c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv), c.bal_mask);
+}
+
+static void log_float_summary(const CellSnapshot& c) {
+  char lag[64] = "";
+  size_t n = 0;
+  for (int i = 0; i < BATTERY_CELLS && n < sizeof(lag) - 5; ++i) {
+    if (c.soc[i] < c.soc_max) n += snprintf(lag + n, sizeof(lag) - n, " #%d", i);
+  }
+  printInfo("[CELLS] after float: SoC %u-%u %%, counters %.1f-%.1f Ah, lagging%s",
+            c.soc_min, c.soc_max, c.mah_min / 1000.0f, c.mah_max / 1000.0f,
+            c.soc_lag_cnt ? lag : " none");
+}
+
+static void log_low_summary() {
+  const CellSnapshot& c = g.low_last;
+  printInfo("[CELLS] at low SoC %d %%: min %u mV (#%u), spread %u mV",
+            g.low_last_soc, c.v_min_mv, c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv));
+}
+
+static void log_alarm_summary(const CellSnapshot& c, uint32_t prot, uint32_t alarm) {
+  printWarning("[CELLS] on alarm 0x%04X/0x%04X: max %u mV (#%u), min %u mV (#%u), "
+               "spread %u mV",
+               (unsigned)prot, (unsigned)alarm, c.v_max_mv, c.max_id, c.v_min_mv,
+               c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv));
+}
+
+static void roll_day() {
+  uint32_t today = localDateKey();
+  if (today == 0 || today == g.day) return;
+  if (g.day != 0 && g.failures > 1) {
+    printWarning("[CELLS] %u cell reads failed on %lu", g.failures, (unsigned long)g.day);
+  }
+  g.day = today;
+  g.top_reads = g.low_reads = g.alarm_reads = 0;
+  g.failures = 0;
+}
+
+// Top window bookkeeping; runs on every evaluation, whatever fires.
+static void track_top_window(const PylontechCanState& c, uint32_t now) {
+  bool top = c.voltage_v >= CELLS_TOP_ON_V && c.current_a > CELLS_IDLE_A;
+  if (top) {
+    if (!g.top_open) {
+      g.top_open = true;
+      g.top_best_valid = false;
+      g.float_due = false;
+    }
+    g.top_below = false;
+    return;
+  }
+  if (!g.top_open) return;
+  if (c.voltage_v >= CELLS_TOP_OFF_V) {
+    g.top_below = false;
+    return;
+  }
+  if (!g.top_below) {
+    g.top_below = true;
+    g.top_below_ms = now;
+    return;
+  }
+  if (now - g.top_below_ms < CELLS_TOP_CLOSE_MS) return;
+  g.top_open = false;
+  if (g.top_best_valid) log_top_summary();
+  g.float_due = true;
+  g.float_at_ms = now + CELLS_FLOAT_DELAY_MS;
+}
+
+// Picks the read due now, if any; higher priority first.
+static const char* pick_reason(const PylontechCanState& c, uint32_t now) {
+  if (c.protection != g.protection || c.alarm != g.alarm) {
+    g.protection = c.protection;
+    g.alarm = c.alarm;
+    if ((c.protection || c.alarm) && g.alarm_reads < CELLS_ALARM_MAX_PER_DAY) {
+      g.alarm_reads++;
+      return "alarm";
+    }
+  }
+  if (g.float_due && (int32_t)(now - g.float_at_ms) >= 0) {
+    g.float_due = false;
+    if (fabsf(c.current_a) < CELLS_FLOAT_MAX_A) return "float";
+  }
+  if (g.top_open && c.voltage_v >= CELLS_TOP_ON_V && c.current_a > CELLS_IDLE_A &&
+      g.top_reads < CELLS_TOP_MAX_PER_DAY &&
+      (!g.top_read_done || now - g.last_top_ms >= CELLS_TOP_INTERVAL_MS)) {
+    g.top_reads++;
+    g.top_read_done = true;
+    g.last_top_ms = now;
+    return "top";
+  }
+  if (c.soc <= CELLS_LOW_SOC && c.current_a < -CELLS_IDLE_A &&
+      g.low_reads < CELLS_LOW_MAX_PER_DAY &&
+      (!g.low_read_done || now - g.last_low_ms >= CELLS_LOW_INTERVAL_MS)) {
+    g.low_reads++;
+    g.low_read_done = true;
+    g.last_low_ms = now;
+    return "low";
+  }
+  return nullptr;
+}
+
+void battery_cells_poll(Stream& console, bool (*abort)()) {
+  uint32_t now = millis();
+  if (now - g.last_eval_ms < CELLS_EVAL_INTERVAL_MS) return;
+  g.last_eval_ms = now;
+
+  roll_day();
+  // No triggers without a trusted CAN snapshot or a wall-clock timestamp.
+  if (g.day == 0 || !pylontech_can_valid()) return;
+  PylontechCanState c;
+  if (!pylontech_can_get(&c)) return;
+
+  if (g.low_last_valid && c.soc > CELLS_LOW_SOC) {
+    log_low_summary();
+    g.low_last_valid = false;
+  }
+  track_top_window(c, now);
+  const char* reason = pick_reason(c, now);
+  if (!reason) return;
+
+  static CellSnapshot snap;
+  int attempts, valid;
+  uint32_t t0 = millis();
+  ReadResult res = read_cells(console, abort, snap, &attempts, &valid);
+  uint32_t dt = millis() - t0;
+  unsigned stack_free = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+  g.last_eval_ms = millis();
+  Serial.printf("[CELLS] %s read %s: %d attempts, %d valid, %u ms, stack free %u B\n",
+                reason, res == READ_OK ? "ok" : res == READ_ABORTED ? "aborted" : "failed",
+                attempts, valid, (unsigned)dt, stack_free);
+
+  if (res == READ_ABORTED) return;
+  if (res == READ_FAILED) {
+    if (++g.failures == 1) {
+      printWarning("[CELLS] %s read failed: %d of %d frames valid, none agreed; "
+                   "further failures today are only counted",
+                   reason, valid, attempts);
+    }
+    return;
+  }
+
+  influx_log_cells(snap, reason, time(nullptr));
+  if (!g.logged_stack) {
+    g.logged_stack = true;
+    printInfo("[CELLS] first read since boot ok (%s, %d attempts, task stack free %u B)",
+              reason, attempts, stack_free);
+  }
+
+  if (strcmp(reason, "top") == 0) {
+    if (!g.top_best_valid || snap.pack_mv > g.top_best.pack_mv) {
+      g.top_best = snap;
+      g.top_best_valid = true;
+    }
+  } else if (strcmp(reason, "float") == 0) {
+    log_float_summary(snap);
+  } else if (strcmp(reason, "low") == 0) {
+    g.low_last = snap;
+    g.low_last_soc = c.soc;
+    g.low_last_valid = true;
+  } else {
+    log_alarm_summary(snap, c.protection, c.alarm);
+  }
+}
