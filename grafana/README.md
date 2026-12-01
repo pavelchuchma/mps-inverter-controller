@@ -38,6 +38,19 @@ The dashboard is **not** provisioned from a file — Grafana serves it from its 
 database, so this copy is a backup and a review artefact, not the running
 version. Editing it here changes nothing until it is pushed.
 
+### Which way to edit
+
+Both ways end with the running dashboard and this file being identical.
+
+- **In the Grafana UI**: for visual work (layout, colours, axes, trying a query
+  against live data). Export over this file afterwards, or the next file edit
+  starts from a stale copy.
+- **In this file**: for scripted or mechanical changes, and for any change made
+  by Claude. Export first, so a UI change made in the meantime shows up in
+  `git diff` instead of being overwritten. Then edit, review the diff, push with
+  the exported `version` and `overwrite: false`, and re-export to normalise the
+  key order. Never patch the running dashboard over the API without this file.
+
 Export what is running now, over the checked-in copy:
 
 ```sh
