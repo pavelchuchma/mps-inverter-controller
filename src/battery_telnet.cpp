@@ -10,6 +10,14 @@
 // Console port serial settings (US5000 console port).
 #define BATTERY_CONSOLE_BAUD 115200
 
+// A 'bat' response is ~1.9 kB; the default 256 B buffer lasts ~22 ms at this
+// baud rate, so any longer stall of the reading task drops bytes.
+#define BATTERY_CONSOLE_RX_BUFFER 2048
+
+// printLog() keeps ~850 B of buffers on the stack, on top of vsnprintf and
+// LittleFS.
+#define BATTERY_TELNET_STACK 6144
+
 // Hard session cap: nobody can reach the hardware, so a client that vanishes
 // without closing the socket must not be able to hold the port forever.
 #define BATTERY_TELNET_SESSION_MS (30UL * 60UL * 1000UL)
@@ -175,11 +183,12 @@ static void telnet_task(void* arg) {
 }
 
 void battery_telnet_init(int rx_pin, int tx_pin) {
+  Serial2.setRxBufferSize(BATTERY_CONSOLE_RX_BUFFER);  // only before begin()
   Serial2.begin(BATTERY_CONSOLE_BAUD, SERIAL_8N1, rx_pin, tx_pin);
   xTaskCreatePinnedToCore(
     telnet_task,
     "battery_telnet",
-    4096,
+    BATTERY_TELNET_STACK,
     NULL,
     1,
     NULL,

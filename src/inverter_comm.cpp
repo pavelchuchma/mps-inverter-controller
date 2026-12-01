@@ -52,21 +52,7 @@ static void build_frame(const String& payload, uint8_t* out, size_t& out_len) {
   out_len = plen + 3;
 }
 
-// Drain whatever has arrived on Serial2 (battery port loopback tap) and print as hex.
-// Used only for wiring verification — no parsing.
-static void drain_and_log_serial2() {
-  if (!Serial2.available()) return;
-  Serial.print("[BAT] RX (hex): ");
-  while (Serial2.available()) {
-    int b = Serial2.read();
-    if (b < 0) break;
-    Serial.printf("%02X ", (uint8_t)b);
-  }
-  Serial.println();
-}
-
 // Read from Serial1 until CR or timeout. Returns length in bytes stored in buf.
-// Simultaneously drains Serial2 (battery port) for loopback wiring test.
 static size_t read_until_cr(HardwareSerial& s, uint8_t* buf, size_t max_len, unsigned long timeout_ms) {
   size_t idx = 0;
   unsigned long start = millis();
@@ -77,12 +63,10 @@ static size_t read_until_cr(HardwareSerial& s, uint8_t* buf, size_t max_len, uns
       buf[idx++] = (uint8_t)b;
       if ((uint8_t)b == 0x0D) break;
     } else {
-      // drain_and_log_serial2();
       if (millis() - start >= timeout_ms) break;
       vTaskDelay(pdMS_TO_TICKS(2));
     }
   }
-  // drain_and_log_serial2();
   return idx;
 }
 
