@@ -111,15 +111,17 @@ filter `top` from `float` without pivoting, and it has four values.
 `app.log`, one line per event, nothing per read:
 
 ```
-Cells at top: 52.51 V 3.5 A, max 3505 mV (#0), min 3491 mV (#11), spread 14 mV, bal 0
-Cells after float: SoC 99-100 %, lagging #10 #11
-Cells at low SoC 22 %: min 3098 mV (#7), spread 41 mV
-Cells on alarm 0x0004/0x0000: max 3642 mV (#3), spread 96 mV
+[CELLS] at top: 52.51 V 3.5 A, max 3505 mV (#0), min 3491 mV (#11), spread 14 mV, bal 0x0
+[CELLS] after float: SoC 99-100 %, counters 98.7-99.8 Ah, lagging #10 #11
+[CELLS] at low SoC 21 % (03:42): min 3098 mV (#7), spread 41 mV
+[CELLS] on alarm 0x0004/0x0000: max 3642 mV (#3), min 3570 mV (#9), spread 72 mV
 ```
 
 The `top` line is written when the window closes and reports the read with the
-highest pack voltage. Failed reads produce at most one warning a day, with the
-count.
+highest pack voltage. The `low` line is written when SoC rises above 25 % again
+and reports the last read of the episode with its time. The first failed read
+of a day logs a warning; a day with more failures logs the total once after
+midnight (`5 cell reads failed on 2026-12-01`).
 
 ### Reading the console
 

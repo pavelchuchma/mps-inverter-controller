@@ -301,6 +301,7 @@ static struct {
   bool low_last_valid; // latest low read, logged when SoC recovers
   CellSnapshot low_last;
   int low_last_soc;
+  time_t low_last_ts;
 
   uint32_t protection, alarm; // last seen words, 0/0 at boot
   bool logged_stack;
@@ -325,10 +326,15 @@ static void log_float_summary(const CellSnapshot& c) {
             c.soc_lag_cnt ? lag : " none");
 }
 
+// Written when SoC recovers, so the line carries the time of the read itself.
 static void log_low_summary() {
   const CellSnapshot& c = g.low_last;
-  printInfo("[CELLS] at low SoC %d %%: min %u mV (#%u), spread %u mV",
-            g.low_last_soc, c.v_min_mv, c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv));
+  struct tm t;
+  localtime_r(&g.low_last_ts, &t);
+  char hm[8];
+  strftime(hm, sizeof(hm), "%H:%M", &t);
+  printInfo("[CELLS] at low SoC %d %% (%s): min %u mV (#%u), spread %u mV",
+            g.low_last_soc, hm, c.v_min_mv, c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv));
 }
 
 static void log_alarm_summary(const CellSnapshot& c, uint32_t prot, uint32_t alarm) {
@@ -342,7 +348,9 @@ static void roll_day() {
   uint32_t today = localDateKey();
   if (today == 0 || today == g.day) return;
   if (g.day != 0 && g.failures > 1) {
-    printWarning("[CELLS] %u cell reads failed on %lu", g.failures, (unsigned long)g.day);
+    printWarning("[CELLS] %u cell reads failed on %04lu-%02lu-%02lu", g.failures,
+                 (unsigned long)(g.day / 10000), (unsigned long)(g.day / 100 % 100),
+                 (unsigned long)(g.day % 100));
   }
   g.day = today;
   g.top_reads = g.low_reads = g.alarm_reads = 0;
@@ -468,6 +476,7 @@ void battery_cells_poll(Stream& console, bool (*abort)()) {
   } else if (strcmp(reason, "low") == 0) {
     g.low_last = snap;
     g.low_last_soc = c.soc;
+    g.low_last_ts = time(nullptr);
     g.low_last_valid = true;
   } else {
     log_alarm_summary(snap, c.protection, c.alarm);
