@@ -1,0 +1,223 @@
+---
+id: 011
+title: Record per-cell voltages at the moments they diverge
+type: enhancement
+status: in-progress
+priority: medium
+component: battery-console
+created: 2026-12-01
+---
+
+## Summary
+
+The CAN link carries pack values only. Per-cell voltages, per-cell SoC counters
+and the balancing flag exist only on the console (`bat`), and nobody reads them
+unless a person opens the telnet bridge at the right minute. Cell imbalance
+develops over weeks and is visible for a few minutes a day, so it goes unseen.
+
+Wanted: the firmware reads `bat` itself at the few moments when the cells
+differ, stores the result in InfluxDB (`chajda-battery-cells`) and writes one
+summary line per charge into `app.log`. A handful of reads a day, not a
+polling link.
+
+## Observed behavior
+
+Console captures over the telnet bridge on 2026-11-30 and 2026-12-01 (`pwr` +
+`bat` every 2 min, 08:30–14:30; not in the repo).
+
+**Cells are indistinguishable except on the upper knee.** At rest and on the
+plateau all 15 cells sit within 1–3 mV. The spread opens only above about
+3.45 V/cell and keeps growing as the charge current tapers:
+
+| Moment | Pack (BMS) | Current | Max cell | Min cell | Spread |
+|---|---|---|---|---|---|
+| 11-29 23:09, rest | 49.74 V | −1.2 A | 3316 mV | 3315 mV | 1 mV |
+| 11-30 11:30 | 51.86 V | 11.3 A | 3462 mV (#12) | 3454 mV (#2) | 8 mV |
+| 11-30 11:38, top | 52.22 V | 3.9 A | 3485 mV (#0) | 3475 mV (#10) | 10 mV |
+| 12-01 10:44 | 51.80 V | 11.6 A | 3458 mV (#12) | 3451 mV (#2) | 7 mV |
+| 12-01 10:52, top | 52.51 V | 3.5 A | 3505 mV (#0) | 3491 mV (#11) | 14 mV |
+
+**Pack SoC is the lowest per-cell counter, and the counters are re-based after
+the inverter drops to float.** Cells 10 and 11 trail the rest on the knee by
+6–11 mV, and their counters end lower:
+
+| Day | Bulk setting | Float at | Counters afterwards | Settled by |
+|---|---|---|---|---|
+| 11-30 | 52.6 V | 11:40 | 13 cells 100 %, cells 10/11 96 % → pack 96 % | 11:50 |
+| 12-01 | 52.8 V | 10:53 | 13 cells 100 %, cells 10/11 99 % → pack 99 % | 10:58 |
+
+`BAL` was `N` on every cell in every read. Console `stat` on 12-01: SOH 100,
+27 cycles, lifetime `Max Charge Volt Diff` 26 mV.
+
+**The console link is noisy.** Of 338 `bat` responses, 240 (71 %) were clean;
+the rest had at least one damaged row (stray bytes such as `\x00`, `` ` ``,
+`!`, duplicated or dropped fragments) — 2.1–2.8 % of all rows. No clean frame
+had a cell more than 30 mV from the frame median. The pack current printed on
+each row can differ by 1 mA between rows of one response, so it is not a
+strict equality check.
+
+The window above 51.8 V lasted 9–11 minutes on both days.
+
+## Expected behavior
+
+### When to read
+
+All triggers come from the CAN snapshot (`pylontech_can_get()`), and none fires
+while `pylontech_can_valid()` is false.
+
+| Reason | Trigger | Cadence | What it shows |
+|---|---|---|---|
+| `top` | pack ≥ 51.8 V and charging; the window closes after 5 min below 51.6 V | every 2 min while the trigger holds, at most 30 reads a day | spread on the knee, which cells lead and trail |
+| `float` | 15 min after a `top` window closes, only if \|current\| < 3 A then | once per window | which counters reached 100 % |
+| `low` | SoC ≤ 25 % and discharging | every 15 min, at most 20 reads a day | a cell with less capacity falls first |
+| `alarm` | `protection` or `alarm` changes to a new non-zero value | once per change, at most 10 reads a day | the cells at the moment the BMS complained |
+
+The `top` window only decides when the summary line is written and when the
+`float` read is due; reads inside it need the trigger itself. Otherwise the
+2–3 reads while the window closes would be taken on float and stored as `top`.
+The `float` read is skipped when the pack is not sitting on float 15 min after
+the window: a window also closes when a cloud and a load pull the pack down,
+and the counters are not re-based then.
+
+51.8 V is 3.453 V/cell, where the spread starts to open; float holds the pack at
+51.2–51.4 V on the BMS, so the window does not stay open all afternoon. Every
+`top` read is stored, not just the peak: the spread depends on how high the
+voltage got that day, and days are comparable only at the same pack voltage.
+
+No reads at rest or on the plateau — there is nothing to see there.
+
+### What is stored
+
+InfluxDB measurement `chajda-battery-cells`, one point per successful read,
+timestamped at the read, queued for the next flush the way
+`influx_log_event()` queues its snapshots:
+
+| Key | Kind | Meaning |
+|---|---|---|
+| `reason` | tag | `top`, `float`, `low`, `alarm` |
+| `c00_mv` … `c14_mv` | int | cell voltages |
+| `v_max_mv`, `v_min_mv`, `spread_mv` | int | extremes and their difference |
+| `max_id`, `min_id` | int | cell index of each extreme |
+| `pack_v` | float | sum of the cells |
+| `current_a` | float | pack current from the console |
+| `soc_min`, `soc_max`, `soc_min_id` | int | per-cell SoC counters |
+| `soc_lag_cnt` | int | cells below `soc_max` |
+| `mah_min`, `mah_max`, `mah_min_id` | int | per-cell coulomb counters (`Coulomb` column, mAh) |
+| `bal_mask` | int | bit *n* set while cell *n* balances |
+
+`reason` would be the first tag in this bucket; it is a tag so that Grafana can
+filter `top` from `float` without pivoting, and it has four values.
+
+`app.log`, one line per event, nothing per read:
+
+```
+Cells at top: 52.51 V 3.5 A, max 3505 mV (#0), min 3491 mV (#11), spread 14 mV, bal 0
+Cells after float: SoC 99-100 %, lagging #10 #11
+Cells at low SoC 22 %: min 3098 mV (#7), spread 41 mV
+Cells on alarm 0x0004/0x0000: max 3642 mV (#3), spread 96 mV
+```
+
+The `top` line is written when the window closes and reports the read with the
+highest pack voltage. Failed reads produce at most one warning a day, with the
+count.
+
+### Reading the console
+
+- **One owner of the UART.** `battery_telnet.cpp` owns `Serial2`; the reader is
+  called from the idle branch of `telnet_task` (the 100 ms wait for a client),
+  so no lock is needed. No reads happen during a telnet session, and a client
+  that connects during a read sequence is served after the current attempt —
+  the sequence is abandoned. A window missed because of a session is not
+  retried.
+- **One attempt:** discard pending input, send `bat\r`, read lines until
+  `Command completed` or 5 s. Do not rely on the echoed command. A row is valid
+  with 12 tokens, index 0–14, voltage 2500–3800 mV, SoC `0`–`100` followed by
+  `%`, `mAH` in place and `BAL` being `Y` or `N`. A frame is valid with exactly
+  15 valid rows, each index once, and every cell within 60 mV of the frame
+  median.
+- **Consensus:** a read succeeds when two valid frames from the same sequence
+  agree within 3 mV on every cell, with equal SoC and `BAL` on every cell and
+  coulomb counters within 100 mAh; the later one is stored. A substituted digit
+  in `82%` passes row validation just like one in the voltage, and `soc_min` is
+  what the `float` read is for. Up to 8 attempts,
+  2 s apart. Row validation catches inserted garbage but not a substituted
+  digit, and a wrong last digit is the size of the effect being measured. With
+  the row rules above, 192 of 298 captured responses (64 %) are valid frames;
+  at that rate two of eight succeed 99.6 % of the time.
+- A line holding any byte outside 0x20–0x7E is damaged as a whole. Parsed as a
+  C string, a stray `\x00` would otherwise cut the row short silently.
+- The response is about 1.9 kB. Parse line by line into a fixed
+  `uint16_t[15]` and a ≤ 160-byte line buffer, both static — the telnet task
+  stack is small (see the plan below).
+
+## Proposed fix
+
+1. `battery_cells.cpp` / `.h`: the trigger state machine, the `bat` parser and
+   the consensus loop, working on a `Stream&`; thresholds as named constants.
+   The line reader of the retired poller is in git history (removed in
+   `9d62003`) and can be reused.
+2. `battery_telnet.cpp`: call the reader from the idle branch of `telnet_task`.
+3. `influx.cpp`: a function that appends a `chajda-battery-cells` line to
+   `pendingEvents` under `eventMutex`.
+4. Grafana (`grafana/`): a panel with `spread_mv` for `reason = top` against
+   `pack_v`, and the `float` counters.
+5. Docs: move the per-cell part of `pylontech_comm_spec.md` out of "retired",
+   and add the measurement to `battery_can_data_spec.md`.
+
+Verification on the device:
+
+- A `top` window produces 4–6 points; the values match a manual `bat` over
+  telnet taken right after the window.
+- The `float` point shows the counters after they settle.
+- A telnet session opened in the window suppresses the reads and still works;
+  reads resume in the next window.
+- `uxTaskGetStackHighWaterMark` of `battery_telnet` after a full read sequence
+  stays above 1 kB; raise the stack otherwise (see the regression in 010).
+- With the console cable unplugged or silent: no points, one warning a day, no
+  effect on CAN, boiler or inverter tasks.
+
+Open questions:
+
+- Whether the last snapshot should also appear on the details page
+  (`/status?full=1`). Not needed for the trend; left out for now.
+- The `top` thresholds were measured with bulk at 52.6–52.8 V. If the bulk
+  voltage changes, 51.8 V has to stay below it by a few tenths.
+
+## Implementation plan
+
+Status 2026-12-01: commit 1 done (c107f39), built, not flashed. Commit 2 is next.
+
+The parser rules above were checked on the two console captures: 4910 rows
+pass; the rejected ones are inserted bytes (`0`, `$`, non-printable), token
+count changes and one bit flip (`s335`). No valid frame held a single-cell
+outlier against its neighbours two minutes apart.
+
+1. ✅ **Preparation** — no behaviour change.
+   2026-12-01: done in c107f39; builds (flash 88.1 %), not flashed yet.
+   - `Serial2.setRxBufferSize(2048)` before `begin()`. The default 256 B lasts
+     ~22 ms at 115200 Bd against a 1.9 kB response; the telnet bridge gains
+     too, as part of the "dropped fragments" may be overruns on the ESP side.
+   - `battery_telnet` stack 4096 → 6144. `printLog()` alone keeps ~850 B of
+     buffers on the stack, plus `vsnprintf` with `%f` and LittleFS.
+   - Delete `drain_and_log_serial2()` from `inverter_comm.cpp`: a second,
+     commented-out reader of `Serial2`.
+2. ⬜ **Reader** — `battery_cells.h/.cpp`, `influx_log_cells()`, the call from
+   `telnet_task`.
+   - Public entry `battery_cells_poll(Stream&, bool (*abort)())`; it evaluates
+     the triggers once a second from the CAN snapshot.
+   - `abort` is `g_telnet_server.hasClient()`, checked before each attempt and
+     during the 2 s pauses. In core 2.0.x `hasClient()` accepts the socket and
+     keeps it for the next `available()`, so no client is lost.
+   - The row parser is a plain function on one line, free of Arduino types.
+   - Frames and the line buffer are static: one task uses them.
+   - `influx_log_cells(const CellSnapshot&, const char* reason, time_t ts)` in
+     `influx.cpp` with the existing appenders; no read without NTP time.
+   - Daily caps keyed by `localDateKey()`. The first failed read of a day logs
+     a warning right away; a day with more failures logs the total once at the
+     date change.
+   - Stack high-water mark printed to Serial after each read sequence.
+3. ⬜ **Grafana** — `spread_mv` for `reason = top` against `pack_v`, and the
+   `float` counters, through `grafana/chajda.json`.
+4. ⬜ **Docs** — `pylontech_comm_spec.md` (the `bat` frame, out of "retired"),
+   `battery_can_data_spec.md` (the measurement), `battery_telnet.h` (the bridge
+   is no longer the only user of the UART).
