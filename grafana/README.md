@@ -23,6 +23,7 @@ a field renamed there breaks a panel here, and the two should move together.
 | `chajda-inverter-config` | QPIRI via `inverter_comm.cpp` | one point per read (5 min) |
 | `chajda-battery-can` | CAN broadcast via `pylontech_can.cpp` | metrics grid + events |
 | `chajda-can-link` | CAN link counters | once per flush (1 min) |
+| `chajda-battery-cells` | console `bat` via `battery_cells.cpp`, tag `reason` | a handful of reads a day |
 | `chajda-boiler` | relay state and water temperatures | metrics grid |
 | `chajda-charge-boost` | charge boost mode and phase (`charge_boost.cpp`) | metrics grid + events |
 | `chajda-phone` | charger relay and phone status | metrics grid |

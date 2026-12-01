@@ -6,8 +6,9 @@ A link to the **Pylontech US5000** over its **CAN port**. It was added next to
 the console-port link described in
 [`pylontech_comm_spec.md`](pylontech_comm_spec.md) and has since replaced it:
 the console poll was removed once every consumer (boiler regulation, SoC guard,
-LCD, web UI, Grafana) had moved to CAN, and the console UART now serves only the
-telnet bridge. Passages below that describe both links running in parallel are
+LCD, web UI, Grafana) had moved to CAN, and the console UART now serves the
+telnet bridge and the per-cell reader (`bat`), which CAN cannot replace.
+Passages below that describe both links running in parallel are
 from that period.
 
 The battery's CAN port was **unused** — the installed inverter is not compatible

@@ -8,7 +8,7 @@ All three data links between the ESP32 and the power hardware share a single
 | Link | Peer | Doc |
 |---|---|---|
 | Inverter RS232, 2400 8N1 | inverter RS232 port | [`ps_rs232_protocol_FULL_ai_ready.txt`](ps_rs232_protocol_FULL_ai_ready.txt) |
-| Battery console RS232, 115200 8N1 (telnet bridge only) | Pylontech US5000 `Console` port | [`pylontech_comm_spec.md`](pylontech_comm_spec.md) |
+| Battery console RS232, 115200 8N1 (telnet bridge, per-cell reader) | Pylontech US5000 `Console` port | [`pylontech_comm_spec.md`](pylontech_comm_spec.md) |
 | Battery CAN, 500 kbit/s | Pylontech US5000 `A/CAN` port | [`battery_can_spec.md`](battery_can_spec.md) |
 
 Six signals plus ground fit into the eight conductors, and — as long as each

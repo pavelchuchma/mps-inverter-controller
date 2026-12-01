@@ -187,8 +187,9 @@ Open questions:
 
 ## Implementation plan
 
-Status 2026-12-01: commits 1 and 2 done (2af2a2e), built, not flashed. Grafana and docs
-are open; the device checks wait for the flash.
+Status 2026-12-01: commits 1, 2 and 4 done; flashed 2026-12-01 22:17, booted
+clean, no read yet (night, SoC 91 %). Open: Grafana panel (waits for the first
+points) and the device checks under Proposed fix.
 
 The parser rules above were checked on the two console captures: 4910 rows
 pass; the rejected ones are inserted bytes (`0`, `$`, non-printable), token
@@ -235,7 +236,9 @@ outlier against its neighbours two minutes apart.
    - Stack high-water mark printed to Serial after each read sequence.
 3. ⬜ **Grafana** — `spread_mv` for `reason = top` against `pack_v`, and the
    `float` counters, through `grafana/chajda.json`.
-4. ⬜ **Docs** — `pylontech_comm_spec.md` (the `bat` frame, out of "retired"),
+4. ✅ **Docs** — `pylontech_comm_spec.md` (the `bat` frame, out of "retired"),
    `battery_can_data_spec.md` (the measurement), `battery_telnet.h` (the bridge
    is no longer the only user of the UART).
-   2026-12-01: `battery_telnet.h` already fixed in the reader commit.
+   2026-12-01: `battery_telnet.h` already fixed in the reader commit. Also
+   `battery_can_spec.md`, `rj45_cable_wiring.md` and `grafana/README.md`,
+   which still said the console served only the telnet bridge.

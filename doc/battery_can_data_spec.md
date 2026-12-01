@@ -425,6 +425,30 @@ series that will actually be looked at.
 `rx_rate` is derived from the frame counter and the elapsed time since the last
 write, so it stays correct if the flush interval changes.
 
+### Per-cell snapshots — `chajda-battery-cells`
+
+Not a CAN tier: the CAN link carries pack values only. `battery_cells.cpp`
+reads the console `bat` command at the top of charge, after float, at low SoC
+and on a BMS alarm, and writes one point per successful read (format, triggers
+and validation in
+[`pylontech_comm_spec.md`](pylontech_comm_spec.md#per-cell-reader-bat)):
+
+| Key | Kind | Meaning |
+|---|---|---|
+| `reason` | tag | `top`, `float`, `low`, `alarm` |
+| `c00_mv` … `c14_mv` | int | cell voltages |
+| `v_max_mv`, `v_min_mv`, `spread_mv` | int | extremes and their difference |
+| `max_id`, `min_id` | int | cell index of each extreme |
+| `pack_v` | float | sum of the cells |
+| `current_a` | float | pack current from the console |
+| `soc_min`, `soc_max`, `soc_min_id` | int | per-cell SoC counters |
+| `soc_lag_cnt` | int | cells below `soc_max` |
+| `mah_min`, `mah_max`, `mah_min_id` | int | per-cell coulomb counters |
+| `bal_mask` | int | bit *n* set while cell *n* balances |
+
+`reason` is the only tag in the bucket, so that Grafana can filter `top` from
+`float` without pivoting.
+
 ### app.log
 
 Transitions only: link up/down, bus-off recovery performed, any change in

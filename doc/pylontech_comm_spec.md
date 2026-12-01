@@ -1,13 +1,15 @@
-# Pylontech Battery Console – Specification (retired)
+# Pylontech Battery Console – Specification
 
-> **Status: the polling link described here was removed from the firmware.**
-> All battery telemetry now comes from the CAN link
-> ([`battery_can_spec.md`](battery_can_spec.md)); the console UART is kept
-> only for the telnet bridge (`src/battery_telnet.cpp`, port 23), where the
-> `pwr` command and the frame format below are still what the operator sees.
+> **Status: the `pwr` polling link described here was removed from the
+> firmware.** Pack telemetry now comes from the CAN link
+> ([`battery_can_spec.md`](battery_can_spec.md)). The console UART serves the
+> telnet bridge (`src/battery_telnet.cpp`, port 23), where the `pwr` command
+> and its frame format are still what the operator sees, and the per-cell
+> reader, which is live: see [Per-cell reader (`bat`)](#per-cell-reader-bat).
 > `src/pylontech_comm.cpp` / `include/pylontech_comm.h` and the
-> `chajda-battery` InfluxDB measurement live on in git history. The rest of
-> this document is the specification as it was while the link ran.
+> `chajda-battery` InfluxDB measurement live on in git history. Everything from
+> [Overview](#overview) to [Parsing notes](#parsing-notes) is the `pwr`
+> specification as it was while that link ran.
 
 ## Overview
 
@@ -322,6 +324,89 @@ $$
   `Coulomb` (% SoC) and `Charge Times` (count).
 - `Basic Status` reports `Dischg`, not `Discharge`, while discharging.
 
+## Per-cell reader (`bat`)
+
+`src/battery_cells.cpp` reads `bat` at the few moments the cells differ and
+stores each read as a `chajda-battery-cells` point. The CAN link carries pack
+values only. Background and measurements:
+[`todo/011-battery-cell-snapshots.md`](todo/011-battery-cell-snapshots.md).
+
+### Response format
+
+Response to a bare `bat` on this single-pack system (one row per cell, columns
+separated by runs of spaces):
+
+```
+bat
+@
+Battery  Volt     Curr     Tempr    Base State   Volt. State  Curr. State  Temp. State  SOC          Coulomb      BAL
+0        3337     1371     10200    Charge       Normal       Normal       Normal       82%         81372 mAH      N
+1        3337     1371     10200    Charge       Normal       Normal       Normal       82%         81375 mAH      N
+...
+14       3337     1371     10000    Charge       Normal       Normal       Normal       82%         81356 mAH      N
+Command completed successfully
+$$
+```
+
+| Column | Unit | Notes |
+|---|---|---|
+| `Battery` | — | cell index 0-14 |
+| `Volt` | mV | cell voltage, integer mV |
+| `Curr` | mA | pack current, repeated on every row; may differ by 1 mA between rows |
+| `Tempr` | m°C | shared by groups of cells |
+| `Base State` … `Temp. State` | — | words: `Charge`, `Dischg`, `Idle`, `Normal`, … |
+| `SOC` | % | per-cell SoC counter; the pack SoC is the lowest of them |
+| `Coulomb` | mAh | per-cell coulomb counter, followed by the token `mAH` |
+| `BAL` | — | `Y` while the cell balances, else `N` |
+
+### When it reads
+
+| Reason | Trigger (CAN snapshot) | Cadence |
+|---|---|---|
+| `top` | pack ≥ 51.8 V and charging | every 2 min, at most 30 a day |
+| `float` | 15 min after the top window closes (5 min below 51.6 V), \|current\| < 3 A | once per window |
+| `low` | SoC ≤ 25 % and discharging | every 15 min, at most 20 a day |
+| `alarm` | `protection` or `alarm` changes to a non-zero value | once per change, at most 10 a day |
+
+Nothing fires while the CAN link is invalid or before NTP has set the clock.
+
+### Validation and consensus
+
+- **Line.** Any byte outside 0x20-0x7E damages the whole line.
+- **Row.** Exactly 12 tokens; index 0-14, voltage 2500-3800 mV, current and
+  temperature clean integers in range, four state words, `N%` with N 0-100,
+  coulomb a clean integer, `mAH`, `Y`/`N`.
+- **Frame.** Lines before the header are skipped (echo, `@`, prompt). After it,
+  every non-blank line up to the 15th row must be a valid row with a new index,
+  and all 15 cells must be within 60 mV of the frame median. The trailer is
+  not checked.
+- **Consensus.** Up to 8 attempts, 2 s apart, each with a 5 s timeout, until
+  two valid frames agree: 3 mV per cell, equal SoC and `BAL`, coulomb within
+  100 mAh. A substituted digit passes row validation, which is why one frame is
+  never enough.
+
+On the captures from 2026-11-30 and 2026-12-01, 207 of 337 responses (61 %)
+were valid frames; the rejected rows had inserted bytes, changed token counts
+or a single bit flip. A good read takes ~2.5 s; a silent console holds the
+reader for 54 s.
+
+### Sharing the UART with the telnet bridge
+
+The reader runs in the telnet task's idle loop, so Serial2 has one owner and no
+lock. A client that connects during a read waits for the current attempt, then
+gets the console; the abandoned read is not retried. The UART RX buffer is
+2 kB because a `bat` response is ~1.9 kB.
+
+### Log lines
+
+| Line | Where | Meaning |
+|---|---|---|
+| `[CELLS] <reason> read ok/failed/aborted: …, stack free N B` | Serial | every read sequence |
+| `[CELLS] first read since boot ok (…, task stack free N B)` | app log | stack headroom, once per boot |
+| `[CELLS] at top: …` / `after float: …` / `at low SoC …` | app log | one per event |
+| `[CELLS] on alarm …` | app log (WARN) | one per alarm read |
+| `[CELLS] <reason> read failed: …` / `N cell reads failed on <date>` | app log (WARN) | first failure of a day / daily total |
+
 ## Console command reference (`help`)
 
 Output of the `help` command on the US5000 console port. These are the
@@ -352,8 +437,8 @@ Commands of interest for telemetry:
 
 | Command | Purpose |
 |---|---|
-| `pwr` | Power data per pack (currently polled by the firmware) |
-| `bat` | Per-battery cell data — `bat [pwr][index]` |
+| `pwr` | Power data per pack (polled by the retired link) |
+| `bat` | Per-cell data — `bat [pwr][index]`; read by the per-cell reader |
 | `getpwr` | Aggregated power info |
 | `info` | Device information (model, firmware, serial) |
 | `stat` | Statistics |
@@ -371,5 +456,5 @@ Commands of interest for telemetry:
   `strtoul()`, and `Basic Status` is copied verbatim. Consensus is the only
   thing standing between a corrupted byte there and InfluxDB, so lowering
   `PYLONTECH_CONSENSUS_COUNT` would open a real hole.
-- **Per-cell data is not read.** The `bat` command exposes per-cell voltages and
-  temperatures; the firmware does not poll it.
+- **Per-cell temperatures are not stored.** The per-cell reader parses the
+  `Tempr` column for validation only; the pack temperature comes from CAN.
