@@ -271,6 +271,70 @@ candidate and needs a measurement on site (RJ45 pin 4 ↔ pin 5, battery off).
 Reflections on 15 m of unterminated line would fit the symptom, though not
 obviously the bursts.
 
+### CCL is advisory; the 0 A at full charge is the inverter's
+
+From the recorded data, October–November 2026, battery 10.8–17.2 °C (so no
+cold derating observed yet). Numbers and the cost to PV yield are in
+[`todo/010-ccl-charge-boost.md`](todo/010-ccl-charge-boost.md).
+
+- CCL is a staircase over SoC in 10 A steps, from 60 A below 30 % down to 10 A
+  at 90–99 % and 0 A with the charge-enable flag cleared at 100 %. It can
+  dither between two steps for tens of minutes.
+- **The battery does not enforce it.** With CCL 10 A and the inverter set to
+  20 A, up to 19 A flowed with no alarm, no protection and no FET opening. The
+  BMS disconnects only on a protection (manual: > 90 A, > 54 V, cell high
+  voltage, charging outside 0–50 °C). The inverter cannot see CCL at all; the
+  ESP is the only other node on the bus.
+- **The taper to 0 A comes from the inverter**: it reaches its bulk voltage, the
+  current falls, and it drops to float below the battery voltage. With CCL 0 a
+  trickle of 0.1–3 A still flows.
+- The US5000 datasheet gives 80 A recommended / 100 A maximum only at 10–40 °C
+  cell temperature, derated outside it.
+
+Consequence: no charge-current or boiler logic may assume BMS-side current
+limiting. CCL is a request the firmware has to act on itself.
+
+### SoC is the weakest cell, and 100 % only comes at the end of CV
+
+From CAN data and console `pwr` / `bat` reads, November 2026. Per-cell tables
+are in [`todo/011-battery-cell-snapshots.md`](todo/011-battery-cell-snapshots.md).
+
+- **Pack SoC (`0x355` and console `pwr`) is the lowest per-cell coulomb
+  counter.** At rest on 2026-11-29, 13 cells read 91 %, cell 10 85 % and
+  cell 11 84 %; the pack reported 84–85 %. The cell voltages were 3315–3316 mV:
+  the flat LFP plateau hides the difference completely.
+- **100 % is never reached by counting.** The BMS re-bases the counters when the
+  constant-voltage phase ends: SoC jumps 95 → 100 % within 3–5 minutes once the
+  pack sees about 52.1–52.2 V (about 52.4 V on the inverter) and the inverter
+  drops to float.
+- **Sunny days that end at 94–96 %** (in November: the 4th, 14th, 22nd, 23rd and
+  29th) held only about 52.2 V on the inverter / 51.9–52.0 V on the BMS in CV.
+  The inverter then went to float, the pack took ~0 A and PV was curtailed to
+  the load for hours. The boiler drew 1–2 kW at the top of charge on every one
+  of those days; that is a correlation, not a proven cause.
+- **Bulk voltage history** (float stays 51.5 V; the inverter reads about 0.1 V
+  below its setting; the BMS charge voltage in `0x351` is a constant 52.8 V):
+
+  | From | Bulk | Result |
+  | --- | --- | --- |
+  | before 2026-11-29 | 52.5 V | 100 % on some days, 94–96 % on others |
+  | 2026-11-29 | 52.6 V | 11-30: pack 96 % (13 cells 100 %, cells 10/11 96 %) |
+  | 2026-11-30 | 52.8 V (= BMS charge voltage) | 12-01: pack 99 % (cells 10/11 99 %) |
+
+  Still unverified: a sunny day with the boiler running at the top of charge,
+  the case that originally stopped short.
+- **Cells 10 and 11 lag slightly.** They match the rest at rest and below about
+  3.45 V/cell; on the upper knee they trail by 6–11 mV, and the gap grows as the
+  current falls. That points to a small charge offset (about 1–4 % SoC), not to
+  higher resistance. Balancing was never active. Console `stat` on 2026-12-01:
+  SOH 100, 27 cycles, no over/under-voltage events, lifetime maximum charge
+  voltage difference 26 mV, `SC Times` 4 (cause unknown). `soh` is not a valid
+  console command on this firmware.
+
+Consequence: 94–96 % after a sunny day is not missing PV. Check the CV voltage
+and the float transition first, and look at the cell spread at the top of
+charge before raising the bulk voltage further.
+
 ## Frame reference
 
 **Source: `CAN-Bus-protocol-PYLON-low-voltage-V1.2-20180408.pdf`** — the vendor
