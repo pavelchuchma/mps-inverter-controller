@@ -1,5 +1,16 @@
 # Project Notes
 
+## Language and code style
+
+- English for source comments, identifiers, log messages, commit messages and
+  documentation in the repo. UI-facing strings (`data/`, LCD) are Czech.
+- Comments are clear, concise and actionable. Keep line wrapping and style consistent
+  with the surrounding file.
+- When moving code, do not leave a comment at the place it was moved from.
+- Prefer simplicity over abstraction.
+- Keep HTTP handlers (`esp_webserver.cpp`, synchronous `WebServer`) short and
+  non-blocking: they run in the main loop.
+
 ## Credentials / secrets
 
 `include/credentials.h` holds real secrets and is git-ignored — never commit it.
@@ -12,6 +23,13 @@ git config core.hooksPath .githooks                       # blocks committing cr
 
 The `.githooks/pre-commit` hook refuses any commit that stages `include/credentials.h`
 (even via `git add -f`).
+
+## Grafana dashboard
+
+`grafana/chajda.json` is a copy of the running dashboard, which Grafana serves from its
+own database. Change it through that file, never by patching the running dashboard over
+the API alone: export, edit, review the diff, push with `overwrite: false`, re-export.
+Commands and the reasoning are in `grafana/README.md` ("Which way to edit").
 
 ## Uploading web files to ESP32 LittleFS
 
