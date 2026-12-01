@@ -185,7 +185,8 @@ Open questions:
 
 ## Implementation plan
 
-Status 2026-12-01: commit 1 done (c107f39), built, not flashed. Commit 2 is next.
+Status 2026-12-01: commits 1 and 2 done (2af2a2e), built, not flashed. Grafana and docs
+are open; the device checks wait for the flash.
 
 The parser rules above were checked on the two console captures: 4910 rows
 pass; the rejected ones are inserted bytes (`0`, `$`, non-printable), token
@@ -201,8 +202,22 @@ outlier against its neighbours two minutes apart.
      buffers on the stack, plus `vsnprintf` with `%f` and LittleFS.
    - Delete `drain_and_log_serial2()` from `inverter_comm.cpp`: a second,
      commented-out reader of `Serial2`.
-2. ⬜ **Reader** — `battery_cells.h/.cpp`, `influx_log_cells()`, the call from
+2. ✅ **Reader** — `battery_cells.h/.cpp`, `influx_log_cells()`, the call from
    `telnet_task`.
+   2026-12-01: done in 2af2a2e; flash 88.4 %. Host-tested by compiling
+   `battery_cells.cpp` against stubs (not in the repo):
+   - Frame validity on both captures matches the Python prototype block by
+     block (101/158, 106/179); the one difference is a row with `108000` as
+     its temperature, which the firmware rejects by range.
+   - Replaying 11-30 and 12-01 from the CSV with captured responses: the top
+     window opens at 51.8 V, 5 reads per window, the `float` read 15 min after
+     close gives 96-100 % / 99-100 % with #10 #11 lagging, as seen by hand.
+     Captured frames 2 min apart never agree on the knee, so these runs say
+     nothing about `top` consensus; that needs the device.
+   - Synthetic `low` (reads every 15 min, one line when SoC recovers),
+     `alarm` (one read per new word) and abort (no point, no warning).
+   - The `low` line is written when SoC rises above 25 % and reports the last
+     read; the first successful read after boot logs the stack headroom.
    - Public entry `battery_cells_poll(Stream&, bool (*abort)())`; it evaluates
      the triggers once a second from the CAN snapshot.
    - `abort` is `g_telnet_server.hasClient()`, checked before each attempt and
@@ -221,3 +236,4 @@ outlier against its neighbours two minutes apart.
 4. ⬜ **Docs** — `pylontech_comm_spec.md` (the `bat` frame, out of "retired"),
    `battery_can_data_spec.md` (the measurement), `battery_telnet.h` (the bridge
    is no longer the only user of the UART).
+   2026-12-01: `battery_telnet.h` already fixed in the reader commit.
