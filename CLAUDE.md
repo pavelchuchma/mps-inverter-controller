@@ -11,6 +11,14 @@
 - Keep HTTP handlers (`esp_webserver.cpp`, synchronous `WebServer`) short and
   non-blocking: they run in the main loop.
 
+## Commit messages
+
+- A commit that belongs to a todo in `doc/todo/` starts with `todo-<number>: `, the
+  number as in the file name, e.g. `todo-011: Read per-cell voltages from the console`
+  for `doc/todo/011-battery-cell-snapshots.md`. This covers code, doc and plan updates
+  of that todo alike.
+- Commits not tied to a todo have no prefix.
+
 ## Credentials / secrets
 
 `include/credentials.h` holds real secrets and is git-ignored — never commit it.
