@@ -364,11 +364,16 @@ $$
 | Reason | Trigger (CAN snapshot) | Cadence |
 |---|---|---|
 | `top` | pack ≥ 51.8 V and charging | every 2 min, at most 30 a day |
-| `float` | 15 min after the top window closes (5 min below 51.6 V), \|current\| < 3 A | once per window |
+| `float` | 15 min after the top window closes (5 min below 51.6 V), once \|current\| < 3 A and pack ≥ 51.0 V | once per window |
+| `full` | SoC reaches 100 % from below (not at boot), \|current\| < 3 A | once a day |
 | `low` | SoC ≤ 25 % and discharging | every 15 min, at most 20 a day |
 | `alarm` | `protection` or `alarm` changes to a non-zero value | once per change, at most 10 a day |
 
 Nothing fires while the CAN link is invalid or before NTP has set the clock.
+`float` and `full` stay due until a read succeeds: a failed or aborted read is
+retried after 5 min, and the read is given up an hour after it became due.
+The pack SoC is the lowest per-cell counter and can reach 100 % an hour after
+float, so `full` catches the counters that `float` saw still lagging.
 
 ### Validation and consensus
 
@@ -394,7 +399,7 @@ reader for 54 s.
 
 The reader runs in the telnet task's idle loop, so Serial2 has one owner and no
 lock. A client that connects during a read waits for the current attempt, then
-gets the console; the abandoned read is not retried. The UART RX buffer is
+gets the console; the abandoned read is retried only for `float` and `full`. The UART RX buffer is
 2 kB because a `bat` response is ~1.9 kB.
 
 ### Log lines
@@ -403,7 +408,8 @@ gets the console; the abandoned read is not retried. The UART RX buffer is
 |---|---|---|
 | `[CELLS] <reason> read ok/failed/aborted: …, stack free N B` | Serial | every read sequence |
 | `[CELLS] first read since boot ok (…, task stack free N B)` | app log | stack headroom, once per boot |
-| `[CELLS] at top: …` / `after float: …` / `at low SoC …` | app log | one per event |
+| `[CELLS] at top: …` / `after float: …` / `at full SoC: …` / `at low SoC …` | app log | one per event |
+| `[CELLS] float/full read given up: …` | app log | no quiet pack or no good read within the hour |
 | `[CELLS] on alarm …` | app log (WARN) | one per alarm read |
 | `[CELLS] <reason> read failed: …` / `N cell reads failed on <date>` | app log (WARN) | first failure of a day / daily total |
 

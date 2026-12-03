@@ -18,6 +18,6 @@ void influx_init();
 void influx_log_event();
 
 // Queue one chajda-battery-cells point for the next flush, timestamped `ts`.
-// `reason` (top, float, low, alarm) becomes the point's tag. Safe to call from
+// `reason` (top, float, full, low, alarm) becomes the point's tag. Safe to call from
 // any task.
 void influx_log_cells(const CellSnapshot& c, const char* reason, time_t ts);

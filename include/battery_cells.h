@@ -3,7 +3,8 @@
 
 // Per-cell snapshots from the battery console ('bat'), taken only at the few
 // moments the cells differ: on the upper knee of a charge, after the inverter
-// drops to float, at low SoC and when the BMS raises an alarm. The CAN link
+// drops to float, when the pack SoC first reaches 100 % in a day, at low SoC
+// and when the BMS raises an alarm. The CAN link
 // carries pack values only. See doc/todo/011-battery-cell-snapshots.md.
 //
 // The reader runs in the battery_telnet task, which owns Serial2, so it needs

@@ -428,14 +428,14 @@ write, so it stays correct if the flush interval changes.
 ### Per-cell snapshots — `chajda-battery-cells`
 
 Not a CAN tier: the CAN link carries pack values only. `battery_cells.cpp`
-reads the console `bat` command at the top of charge, after float, at low SoC
-and on a BMS alarm, and writes one point per successful read (format, triggers
+reads the console `bat` command at the top of charge, after float, when the
+SoC first reaches 100 % in a day, at low SoC and on a BMS alarm, and writes one point per successful read (format, triggers
 and validation in
 [`pylontech_comm_spec.md`](pylontech_comm_spec.md#per-cell-reader-bat)):
 
 | Key | Kind | Meaning |
 |---|---|---|
-| `reason` | tag | `top`, `float`, `low`, `alarm` |
+| `reason` | tag | `top`, `float`, `full`, `low`, `alarm` |
 | `c00_mv` … `c14_mv` | int | cell voltages |
 | `v_max_mv`, `v_min_mv`, `spread_mv` | int | extremes and their difference |
 | `max_id`, `min_id` | int | cell index of each extreme |

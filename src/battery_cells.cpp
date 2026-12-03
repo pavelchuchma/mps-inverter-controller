@@ -19,9 +19,19 @@
 #define CELLS_TOP_CLOSE_MS (5UL * 60UL * 1000UL)
 #define CELLS_TOP_INTERVAL_MS (2UL * 60UL * 1000UL)
 #define CELLS_TOP_MAX_PER_DAY 30
-// The counters are re-based within ~5 min of float; the read waits for that.
+// Most days the counters are re-based within ~5 min of float; the read waits
+// for that. On slow days the full read below catches the rest.
 #define CELLS_FLOAT_DELAY_MS (15UL * 60UL * 1000UL)
-#define CELLS_FLOAT_MAX_A 3.0f
+// Float holds the pack at 51.1-51.4 V; at rest after a cloud it sits lower.
+#define CELLS_FLOAT_MIN_V 51.0f
+// The pack SoC is the lowest cell counter: 100 % means all were re-based. On
+// float it can take an hour or more to get there.
+#define CELLS_FULL_SOC 100
+// Float and full reads wait for a quiet pack, retrying a failed or aborted
+// read, and give up an hour after they became due.
+#define CELLS_QUIET_A 3.0f
+#define CELLS_PENDING_MAX_MS (60UL * 60UL * 1000UL)
+#define CELLS_RETRY_MS (5UL * 60UL * 1000UL)
 #define CELLS_LOW_SOC 25
 #define CELLS_LOW_INTERVAL_MS (15UL * 60UL * 1000UL)
 #define CELLS_LOW_MAX_PER_DAY 20
@@ -278,6 +288,33 @@ static ReadResult read_cells(Stream& s, bool (*abort)(), CellSnapshot& out,
 }
 
 // --- trigger state ---
+// A read that stays due until it succeeds or its hour runs out.
+struct PendingRead {
+  bool due;
+  uint32_t since_ms; // earliest start, and the start of the hour
+  uint32_t next_ms; // next try, CELLS_RETRY_MS after a failed one
+};
+
+static void pending_arm(PendingRead& p, uint32_t at) {
+  p.due = true;
+  p.since_ms = at;
+  p.next_ms = at;
+}
+
+// True when the read is to run now; `ready` is the reason's pack condition.
+static bool pending_fire(PendingRead& p, const char* reason, bool ready, uint32_t now) {
+  if (!p.due || (int32_t)(now - p.next_ms) < 0) return false;
+  if (now - p.since_ms >= CELLS_PENDING_MAX_MS) {
+    p.due = false;
+    printInfo("[CELLS] %s read given up: no quiet pack or no good read within %lu min",
+              reason, CELLS_PENDING_MAX_MS / 60000UL);
+    return false;
+  }
+  if (!ready) return false;
+  p.next_ms = now + CELLS_RETRY_MS;
+  return true;
+}
+
 // Only the telnet task touches it.
 static struct {
   uint32_t last_eval_ms;
@@ -293,8 +330,11 @@ static struct {
   bool top_best_valid; // read with the highest pack voltage this window
   CellSnapshot top_best;
 
-  bool float_due;
-  uint32_t float_at_ms;
+  PendingRead float_read;
+  PendingRead full_read;
+  bool soc_seen; // last_soc holds a CAN value from this boot
+  int last_soc;
+  uint32_t full_day; // day the full read was armed
 
   bool low_read_done;
   uint32_t last_low_ms;
@@ -315,13 +355,13 @@ static void log_top_summary() {
             c.v_min_mv, c.min_id, (unsigned)(c.v_max_mv - c.v_min_mv), c.bal_mask);
 }
 
-static void log_float_summary(const CellSnapshot& c) {
+static void log_counter_summary(const char* when, const CellSnapshot& c) {
   char lag[64] = "";
   size_t n = 0;
   for (int i = 0; i < BATTERY_CELLS && n < sizeof(lag) - 5; ++i) {
     if (c.soc[i] < c.soc_max) n += snprintf(lag + n, sizeof(lag) - n, " #%d", i);
   }
-  printInfo("[CELLS] after float: SoC %u-%u %%, counters %.1f-%.1f Ah, lagging%s",
+  printInfo("[CELLS] %s: SoC %u-%u %%, counters %.1f-%.1f Ah, lagging%s", when,
             c.soc_min, c.soc_max, c.mah_min / 1000.0f, c.mah_max / 1000.0f,
             c.soc_lag_cnt ? lag : " none");
 }
@@ -364,7 +404,7 @@ static void track_top_window(const PylontechCanState& c, uint32_t now) {
     if (!g.top_open) {
       g.top_open = true;
       g.top_best_valid = false;
-      g.float_due = false;
+      g.float_read.due = false;
     }
     g.top_below = false;
     return;
@@ -382,8 +422,19 @@ static void track_top_window(const PylontechCanState& c, uint32_t now) {
   if (now - g.top_below_ms < CELLS_TOP_CLOSE_MS) return;
   g.top_open = false;
   if (g.top_best_valid) log_top_summary();
-  g.float_due = true;
-  g.float_at_ms = now + CELLS_FLOAT_DELAY_MS;
+  pending_arm(g.float_read, now + CELLS_FLOAT_DELAY_MS);
+}
+
+// Arms the full read when the pack SoC first reaches 100 % in a day. A boot
+// at 100 % does not count: the rise was not seen.
+static void track_full(const PylontechCanState& c, uint32_t now) {
+  if (c.soc >= CELLS_FULL_SOC && g.soc_seen && g.last_soc < CELLS_FULL_SOC &&
+      g.full_day != g.day) {
+    g.full_day = g.day;
+    pending_arm(g.full_read, now);
+  }
+  g.soc_seen = true;
+  g.last_soc = c.soc;
 }
 
 // Picks the read due now, if any; higher priority first.
@@ -396,10 +447,11 @@ static const char* pick_reason(const PylontechCanState& c, uint32_t now) {
       return "alarm";
     }
   }
-  if (g.float_due && (int32_t)(now - g.float_at_ms) >= 0) {
-    g.float_due = false;
-    if (fabsf(c.current_a) < CELLS_FLOAT_MAX_A) return "float";
+  bool quiet = fabsf(c.current_a) < CELLS_QUIET_A;
+  if (pending_fire(g.float_read, "float", quiet && c.voltage_v >= CELLS_FLOAT_MIN_V, now)) {
+    return "float";
   }
+  if (pending_fire(g.full_read, "full", quiet, now)) return "full";
   if (g.top_open && c.voltage_v >= CELLS_TOP_ON_V && c.current_a > CELLS_IDLE_A &&
       g.top_reads < CELLS_TOP_MAX_PER_DAY &&
       (!g.top_read_done || now - g.last_top_ms >= CELLS_TOP_INTERVAL_MS)) {
@@ -435,6 +487,7 @@ void battery_cells_poll(Stream& console, bool (*abort)()) {
     g.low_last_valid = false;
   }
   track_top_window(c, now);
+  track_full(c, now);
   const char* reason = pick_reason(c, now);
   if (!reason) return;
 
@@ -472,7 +525,11 @@ void battery_cells_poll(Stream& console, bool (*abort)()) {
       g.top_best_valid = true;
     }
   } else if (strcmp(reason, "float") == 0) {
-    log_float_summary(snap);
+    g.float_read.due = false;
+    log_counter_summary("after float", snap);
+  } else if (strcmp(reason, "full") == 0) {
+    g.full_read.due = false;
+    log_counter_summary("at full SoC", snap);
   } else if (strcmp(reason, "low") == 0) {
     g.low_last = snap;
     g.low_last_soc = c.soc;

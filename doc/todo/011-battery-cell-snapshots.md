@@ -58,6 +58,25 @@ strict equality check.
 
 The window above 51.8 V lasted 9–11 minutes on both days.
 
+**12-02, first day of the reader on the device: 100 % came an hour after
+float.** The pack crossed 51.8 V at 11:02:55 and the inverter dropped to float
+at 52.01 V at 11:03:37, so the `top` window lasted about 45 s and held one
+read (8 mV spread at 51.87 V). That read needed all 8 attempts on a voltage
+that was rising by 4 mV in 10 s. The `float` read at 11:23 found the counters
+only partly re-based:
+
+| Time | Pack SoC (CAN) | Counters (console) |
+|---|---|---|
+| 11:23 | 90 % | SoC 90–95 %, 89.8–95.0 Ah, lowest #2, 13 cells below the max |
+| 11:50 | 93 % | — |
+| 12:22 | 96 % | — |
+| 12:24 | 100 % | — (no read) |
+
+So the counters do not always settle within 5 min of float: on 12-02 they
+crept up on float at < 1 A for 80 minutes and the pack reached 100 % only
+then. A read at a fixed delay after the window misses that; a read on the
+SoC reaching 100 % does not.
+
 ## Expected behavior
 
 ### When to read
@@ -68,16 +87,21 @@ while `pylontech_can_valid()` is false.
 | Reason | Trigger | Cadence | What it shows |
 |---|---|---|---|
 | `top` | pack ≥ 51.8 V and charging; the window closes after 5 min below 51.6 V | every 2 min while the trigger holds, at most 30 reads a day | spread on the knee, which cells lead and trail |
-| `float` | 15 min after a `top` window closes, only if \|current\| < 3 A then | once per window | which counters reached 100 % |
+| `float` | 15 min after a `top` window closes, once the pack sits on float (\|current\| < 3 A, ≥ 51.0 V) | once per window, retried for up to 1 h | which counters reached 100 % |
+| `full` | pack SoC reaches 100 % from below, \|current\| < 3 A | once a day, retried for up to 1 h | the counters right after the last ones were re-based |
 | `low` | SoC ≤ 25 % and discharging | every 15 min, at most 20 reads a day | a cell with less capacity falls first |
 | `alarm` | `protection` or `alarm` changes to a new non-zero value | once per change, at most 10 reads a day | the cells at the moment the BMS complained |
 
 The `top` window only decides when the summary line is written and when the
 `float` read is due; reads inside it need the trigger itself. Otherwise the
 2–3 reads while the window closes would be taken on float and stored as `top`.
-The `float` read is skipped when the pack is not sitting on float 15 min after
-the window: a window also closes when a cloud and a load pull the pack down,
-and the counters are not re-based then.
+The `float` read waits until the pack sits on float: a window also closes when
+a cloud and a load pull the pack down, and the counters are not re-based then.
+It and the `full` read stay due until a read succeeds (a failed or aborted one
+is retried after 5 min) and are given up, with one `app.log` line, an hour
+after they became due. The pack SoC is the lowest per-cell counter, so 100 %
+means every counter was re-based; a boot at 100 % does not count, the rise was
+not seen.
 
 51.8 V is 3.453 V/cell, where the spread starts to open; float holds the pack at
 51.2–51.4 V on the BMS, so the window does not stay open all afternoon. Every
@@ -106,13 +130,14 @@ timestamped at the read, queued for the next flush the way
 | `bal_mask` | int | bit *n* set while cell *n* balances |
 
 `reason` would be the first tag in this bucket; it is a tag so that Grafana can
-filter `top` from `float` without pivoting, and it has four values.
+filter `top` from `float` without pivoting, and it has five values.
 
 `app.log`, one line per event, nothing per read:
 
 ```
 [CELLS] at top: 52.51 V 3.5 A, max 3505 mV (#0), min 3491 mV (#11), spread 14 mV, bal 0x0
 [CELLS] after float: SoC 99-100 %, counters 98.7-99.8 Ah, lagging #10 #11
+[CELLS] at full SoC: SoC 100-100 %, counters 99.9-100.0 Ah, lagging none
 [CELLS] at low SoC 21 % (03:42): min 3098 mV (#7), spread 41 mV
 [CELLS] on alarm 0x0004/0x0000: max 3642 mV (#3), min 3570 mV (#9), spread 72 mV
 ```
@@ -129,8 +154,8 @@ midnight (`5 cell reads failed on 2026-12-01`).
   called from the idle branch of `telnet_task` (the 100 ms wait for a client),
   so no lock is needed. No reads happen during a telnet session, and a client
   that connects during a read sequence is served after the current attempt —
-  the sequence is abandoned. A window missed because of a session is not
-  retried.
+  the sequence is abandoned. A `float` or `full` read abandoned this way is
+  retried after 5 min; a `top`, `low` or `alarm` read is not.
 - **One attempt:** discard pending input, send `bat\r`, read lines until
   `Command completed` or 5 s. Do not rely on the echoed command. A row is valid
   with 12 tokens, index 0–14, voltage 2500–3800 mV, SoC `0`–`100` followed by
@@ -171,6 +196,8 @@ Verification on the device:
 - A `top` window produces 4–6 points; the values match a manual `bat` over
   telnet taken right after the window.
 - The `float` point shows the counters after they settle.
+- On a day the pack SoC reaches 100 %, one `full` point with the counters at
+  100 %.
 - A telnet session opened in the window suppresses the reads and still works;
   reads resume in the next window.
 - `uxTaskGetStackHighWaterMark` of `battery_telnet` after a full read sequence
@@ -186,6 +213,11 @@ Open questions:
   voltage changes, 51.8 V has to stay below it by a few tenths.
 
 ## Implementation plan
+
+Status 2026-12-03: commits 1, 2, 4 and 5 done. The reader ran on the device
+from 2026-12-01 22:17; the first day (12-02) gave one `top` and one `float`
+point and missed the 100 % at 12:24 (see Observed behavior), which led to
+item 5. Open: Grafana panel (3) and the device checks under Proposed fix.
 
 Status 2026-12-01: commits 1, 2 and 4 done; flashed 2026-12-01 22:17, booted
 clean, no read yet (night, SoC 91 %). Open: Grafana panel (waits for the first
@@ -242,3 +274,12 @@ outlier against its neighbours two minutes apart.
    2026-12-01: `battery_telnet.h` already fixed in the reader commit. Also
    `battery_can_spec.md`, `rj45_cable_wiring.md` and `grafana/README.md`,
    which still said the console served only the telnet bridge.
+5. ✅ **`full` read and `float` retry** — after the 12-02 data.
+   2026-12-03: new reason `full` when the CAN SoC reaches 100 % from below,
+   once a day. `float` and `full` stay due until a read succeeds, retried
+   every 5 min, given up after 1 h with a log line; `float` also needs
+   ≥ 51.0 V so that a window closed by a load is not read as float. This
+   also settles R5 of 012 for `float`. Host replay of the CAN data of 11-30,
+   12-01 and 12-02 with a stubbed console: `top` and `float` as before,
+   `full` only on 12-02 at 12:23:50; reads failing until 11:40 move `float`
+   to 11:43:59, failing until 13:30 give up both after 60 min.
