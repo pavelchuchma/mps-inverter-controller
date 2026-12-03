@@ -247,7 +247,9 @@ Open questions:
 ## Implementation plan
 
 Status 2026-12-04: item 6 done (consensus tolerant of a common shift and of
-re-based counters, failure details in the log); see item 6 for the flash.
+re-based counters, failure details in the log), flashed 2026-12-04 00:09,
+booted clean. Waiting for the next knee to show whether the `top` reads above
+52.3 V now succeed, and if not, why.
 
 Status 2026-12-03: commits 1, 2, 4 and 5 done; item 5 (ee0dc09) flashed
 2026-12-03 10:19, booted clean, CAN link up at SoC 86 %. The reader ran on the device
@@ -332,3 +334,5 @@ outlier against its neighbours two minutes apart.
    step on one cell passes in 2 attempts (failed before); ±4 mV on one cell
    fails with `#5 off by 8 mV`; frames 7 of 8 invalid give `1 of 8 frames
    valid`.
+   Done in 9470832; flashed 2026-12-04 00:09, booted clean (CAN link up,
+   SoC 83 %).
