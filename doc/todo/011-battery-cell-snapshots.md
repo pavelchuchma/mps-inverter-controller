@@ -81,7 +81,8 @@ SoC reaching 100 % does not.
 float at 52.51 V. Stored: `top` at 51.83 V (7 attempts) and 51.94 V, `float`
 at 12:10 (SoC 99–100 %, #10 #11 lagging, as on 12-01). The read at 11:45
 (pack 52.37–52.42 V) failed with 3 of 8 frames valid and none agreeing, and
-the one at ~11:47 (52.47 V) left no point either, so the part of the knee
+the one at ~11:47 (52.47 V) failed too (`2 cell reads failed on 2026-12-03`
+at midnight), so the part of the knee
 with the largest spread is missing. The pack SoC was rising 91 → 92 % then.
 
 That night (23:45, at rest) 20 `bat` over telnet, checked with the firmware
