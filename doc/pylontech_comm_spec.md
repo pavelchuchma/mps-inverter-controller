@@ -386,9 +386,14 @@ float, so `full` catches the counters that `float` saw still lagging.
   and all 15 cells must be within 60 mV of the frame median. The trailer is
   not checked.
 - **Consensus.** Up to 8 attempts, 2 s apart, each with a 5 s timeout, until
-  two valid frames agree: 3 mV per cell, equal SoC and `BAL`, coulomb within
-  100 mAh. A substituted digit passes row validation, which is why one frame is
-  never enough.
+  two valid frames agree. Voltages after removing the common shift (median of
+  the per-cell differences, at most 20 mV): every cell within 3 mV of it. SoC
+  within 1 % and coulomb within 1100 mAh per cell, so that a counter re-based
+  between the frames on the knee does not fail the read; `BAL` equal. A
+  substituted digit passes row validation, which is why one frame is never
+  enough. At rest on 2026-12-03, 20 reads gave 14 valid frames and every
+  valid pair agreed within 1 mV: the link damages frames, it does not leave
+  wrong digits in valid ones.
 
 On the captures from 2026-11-30 and 2026-12-01, 207 of 337 responses (61 %)
 were valid frames; the rejected rows had inserted bytes, changed token counts
@@ -411,7 +416,7 @@ gets the console; the abandoned read is retried only for `float` and `full`. The
 | `[CELLS] at top: …` / `after float: …` / `at full SoC: …` / `at low SoC …` | app log | one per event |
 | `[CELLS] float/full read given up: …` | app log | no quiet pack or no good read within the hour |
 | `[CELLS] on alarm …` | app log (WARN) | one per alarm read |
-| `[CELLS] <reason> read failed: …` / `N cell reads failed on <date>` | app log (WARN) | first failure of a day / daily total |
+| `[CELLS] <reason> read failed: …; last pair: shift …, #n off by …, SoC differs …, coulomb …, BAL …` / `N cell reads failed on <date>` | app log (WARN) | first five failures of a day / daily total |
 
 ## Console command reference (`help`)
 

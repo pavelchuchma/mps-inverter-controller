@@ -49,9 +49,15 @@
 #define CELLS_MV_MAX 3800
 // No clean captured frame had a cell more than 30 mV from the frame median.
 #define CELLS_MEDIAN_DEV_MV 60
-// Two frames agree within these; SoC and BAL must match exactly.
+// Two frames agree within these; BAL must match exactly. Voltages are compared
+// after removing the shift common to all cells (the pack moving under charge
+// current), the counters with room for one re-based 1 % step.
 #define CELLS_AGREE_MV 3
-#define CELLS_AGREE_MAH 100
+#define CELLS_AGREE_SHIFT_MV 20
+#define CELLS_AGREE_SOC 1
+#define CELLS_AGREE_MAH 1100
+// Failed reads logged with their details each day; the rest are only counted.
+#define CELLS_FAIL_LOG_MAX 5
 
 struct CellRow {
   uint8_t idx;
@@ -221,16 +227,39 @@ static bool read_frame(Stream& s, CellSnapshot& f) {
   return false;
 }
 
+// How two valid frames differ.
+struct FrameDiff {
+  int32_t shift_mv; // median of the per-cell differences
+  int32_t dev_mv; // largest per-cell difference beside the shift
+  uint8_t dev_id;
+  uint8_t soc_cells; // cells whose SoC differs
+  uint8_t soc_max; // largest SoC difference
+  uint32_t mah_max; // largest coulomb difference
+  bool bal; // BAL masks differ
+};
+
+static void frame_diff(const CellSnapshot& a, const CellSnapshot& b, FrameDiff& d) {
+  int32_t dv[BATTERY_CELLS], sorted[BATTERY_CELLS];
+  for (int i = 0; i < BATTERY_CELLS; ++i) sorted[i] = dv[i] = (int32_t)b.mv[i] - a.mv[i];
+  memset(&d, 0, sizeof(d));
+  d.shift_mv = median15(sorted);
+  d.bal = a.bal_mask != b.bal_mask;
+  for (int i = 0; i < BATTERY_CELLS; ++i) {
+    int32_t dev = abs(dv[i] - d.shift_mv);
+    if (dev > d.dev_mv) { d.dev_mv = dev; d.dev_id = i; }
+    int ds = abs((int)a.soc[i] - (int)b.soc[i]);
+    if (ds) d.soc_cells++;
+    if (ds > d.soc_max) d.soc_max = ds;
+    uint32_t dm = (uint32_t)labs((long)a.mah[i] - (long)b.mah[i]);
+    if (dm > d.mah_max) d.mah_max = dm;
+  }
+}
+
 // Row validation catches inserted garbage, not a substituted digit; a second
 // frame has to confirm the first.
-static bool frames_agree(const CellSnapshot& a, const CellSnapshot& b) {
-  if (a.bal_mask != b.bal_mask) return false;
-  for (int i = 0; i < BATTERY_CELLS; ++i) {
-    if (abs((int32_t)a.mv[i] - (int32_t)b.mv[i]) > CELLS_AGREE_MV) return false;
-    if (a.soc[i] != b.soc[i]) return false;
-    if (labs((long)a.mah[i] - (long)b.mah[i]) > CELLS_AGREE_MAH) return false;
-  }
-  return true;
+static bool diff_agrees(const FrameDiff& d) {
+  return !d.bal && abs(d.shift_mv) <= CELLS_AGREE_SHIFT_MV && d.dev_mv <= CELLS_AGREE_MV &&
+         d.soc_max <= CELLS_AGREE_SOC && d.mah_max <= CELLS_AGREE_MAH;
 }
 
 static void derive(CellSnapshot& c) {
@@ -259,9 +288,10 @@ static void derive(CellSnapshot& c) {
 enum ReadResult { READ_OK, READ_FAILED, READ_ABORTED };
 
 // Up to CELLS_ATTEMPTS frames, CELLS_ATTEMPT_GAP_MS apart, until two valid
-// ones agree; the later one goes to `out`.
+// ones agree; the later one goes to `out`. `diff` holds the last compared pair,
+// set once two frames were valid.
 static ReadResult read_cells(Stream& s, bool (*abort)(), CellSnapshot& out,
-                             int* attempts, int* valid) {
+                             int* attempts, int* valid, FrameDiff* diff) {
   bool have_prev = false;
   *attempts = 0;
   *valid = 0;
@@ -276,10 +306,13 @@ static ReadResult read_cells(Stream& s, bool (*abort)(), CellSnapshot& out,
     (*attempts)++;
     if (!read_frame(s, g_cur)) continue;
     (*valid)++;
-    if (have_prev && frames_agree(g_prev, g_cur)) {
-      out = g_cur;
-      derive(out);
-      return READ_OK;
+    if (have_prev) {
+      frame_diff(g_prev, g_cur, *diff);
+      if (diff_agrees(*diff)) {
+        out = g_cur;
+        derive(out);
+        return READ_OK;
+      }
     }
     g_prev = g_cur;
     have_prev = true;
@@ -387,7 +420,7 @@ static void log_alarm_summary(const CellSnapshot& c, uint32_t prot, uint32_t ala
 static void roll_day() {
   uint32_t today = localDateKey();
   if (today == 0 || today == g.day) return;
-  if (g.day != 0 && g.failures > 1) {
+  if (g.day != 0 && g.failures > CELLS_FAIL_LOG_MAX) {
     printWarning("[CELLS] %u cell reads failed on %04lu-%02lu-%02lu", g.failures,
                  (unsigned long)(g.day / 10000), (unsigned long)(g.day / 100 % 100),
                  (unsigned long)(g.day % 100));
@@ -493,8 +526,9 @@ void battery_cells_poll(Stream& console, bool (*abort)()) {
 
   static CellSnapshot snap;
   int attempts, valid;
+  FrameDiff diff;
   uint32_t t0 = millis();
-  ReadResult res = read_cells(console, abort, snap, &attempts, &valid);
+  ReadResult res = read_cells(console, abort, snap, &attempts, &valid, &diff);
   uint32_t dt = millis() - t0;
   unsigned stack_free = (unsigned)uxTaskGetStackHighWaterMark(NULL);
   g.last_eval_ms = millis();
@@ -504,10 +538,17 @@ void battery_cells_poll(Stream& console, bool (*abort)()) {
 
   if (res == READ_ABORTED) return;
   if (res == READ_FAILED) {
-    if (++g.failures == 1) {
-      printWarning("[CELLS] %s read failed: %d of %d frames valid, none agreed; "
-                   "further failures today are only counted",
-                   reason, valid, attempts);
+    if (++g.failures > CELLS_FAIL_LOG_MAX) return;
+    const char* more = g.failures == CELLS_FAIL_LOG_MAX ? "; further failures today are only counted" : "";
+    if (valid < 2) {
+      printWarning("[CELLS] %s read failed: %d of %d frames valid%s", reason, valid, attempts, more);
+    } else {
+      printWarning("[CELLS] %s read failed: %d of %d frames valid, none agreed; last pair: "
+                   "shift %+ld mV, #%u off by %ld mV, SoC differs on %u cells (max %u %%), "
+                   "coulomb up to %lu mAh, BAL %s%s",
+                   reason, valid, attempts, (long)diff.shift_mv, diff.dev_id, (long)diff.dev_mv,
+                   diff.soc_cells, diff.soc_max, (unsigned long)diff.mah_max,
+                   diff.bal ? "differs" : "same", more);
     }
     return;
   }

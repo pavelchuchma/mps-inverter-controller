@@ -77,6 +77,30 @@ crept up on float at < 1 A for 80 minutes and the pack reached 100 % only
 then. A read at a fixed delay after the window misses that; a read on the
 SoC reaching 100 % does not.
 
+**12-03: the reads on the upper part of the knee failed.** Window 11:42–11:48,
+float at 52.51 V. Stored: `top` at 51.83 V (7 attempts) and 51.94 V, `float`
+at 12:10 (SoC 99–100 %, #10 #11 lagging, as on 12-01). The read at 11:45
+(pack 52.37–52.42 V) failed with 3 of 8 frames valid and none agreeing, and
+the one at ~11:47 (52.47 V) left no point either, so the part of the knee
+with the largest spread is missing. The pack SoC was rising 91 → 92 % then.
+
+That night (23:45, at rest) 20 `bat` over telnet, checked with the firmware
+rules: 14 valid (70 %), and every pair of valid frames agreed — voltages
+within 1 mV, SoC equal, coulomb within 11 mAh. The link damages whole frames
+but does not leave substituted digits in valid ones, so the disagreement on
+the knee was in the values themselves. Candidates:
+
+- Counters re-based during the read: on the knee they move cell by cell
+  (the 11:43:37 point has 3 cells at 91 % and 12 at 90 %), and a 1 % step is
+  ~1 Ah, while consensus demanded equal SoC and coulomb within 100 mAh.
+- Cell voltages moving under charge current by more than 3 mV between
+  frames. The pack rise alone is too slow for it: 52.39 → 52.42 V in 33 s is
+  2 mV per cell over the whole sequence. Both 12-02 and 12-03 first reads
+  needed 7–8 attempts with all counters equal, where a quiet pack needs ~3.
+
+The old failure warning did not say which of these it was; it does now
+(item 6).
+
 ## Expected behavior
 
 ### When to read
@@ -144,9 +168,14 @@ filter `top` from `float` without pivoting, and it has five values.
 
 The `top` line is written when the window closes and reports the read with the
 highest pack voltage. The `low` line is written when SoC rises above 25 % again
-and reports the last read of the episode with its time. The first failed read
-of a day logs a warning; a day with more failures logs the total once after
-midnight (`5 cell reads failed on 2026-12-01`).
+and reports the last read of the episode with its time. The first five failed
+reads of a day log a warning each, with how the last pair of valid frames
+differed; a day with more failures logs the total once after midnight
+(`7 cell reads failed on 2026-12-01`).
+
+```
+[CELLS] top read failed: 3 of 8 frames valid, none agreed; last pair: shift +2 mV, #5 off by 6 mV, SoC differs on 1 cells (max 1 %), coulomb up to 1012 mAh, BAL same
+```
 
 ### Reading the console
 
@@ -163,8 +192,11 @@ midnight (`5 cell reads failed on 2026-12-01`).
   15 valid rows, each index once, and every cell within 60 mV of the frame
   median.
 - **Consensus:** a read succeeds when two valid frames from the same sequence
-  agree within 3 mV on every cell, with equal SoC and `BAL` on every cell and
-  coulomb counters within 100 mAh; the later one is stored. A substituted digit
+  agree; the later one is stored. Voltages: the median of the per-cell
+  differences is the common shift (the whole pack moving under charge current),
+  at most 20 mV, and every cell within 3 mV of it. SoC within 1 % and coulomb
+  within 1100 mAh per cell, room for one re-based step; `BAL` equal. (Until
+  2026-12-03: 3 mV absolute, equal SoC, coulomb within 100 mAh; see item 6.) A substituted digit
   in `82%` passes row validation just like one in the voltage, and `soc_min` is
   what the `float` read is for. Up to 8 attempts,
   2 s apart. Row validation catches inserted garbage but not a substituted
@@ -213,6 +245,9 @@ Open questions:
   voltage changes, 51.8 V has to stay below it by a few tenths.
 
 ## Implementation plan
+
+Status 2026-12-04: item 6 done (consensus tolerant of a common shift and of
+re-based counters, failure details in the log); see item 6 for the flash.
 
 Status 2026-12-03: commits 1, 2, 4 and 5 done; item 5 (ee0dc09) flashed
 2026-12-03 10:19, booted clean, CAN link up at SoC 86 %. The reader ran on the device
@@ -286,3 +321,14 @@ outlier against its neighbours two minutes apart.
    to 11:43:59, failing until 13:30 give up both after 60 min.
    Done in ee0dc09; flashed 2026-12-03 10:19. Not yet seen on the device:
    the first day the pack reaches 100 % should give one `full` point.
+6. ✅ **Consensus on the knee and failure details** — after the 12-03 data.
+   2026-12-04: voltages compared after removing the common shift (median of
+   the per-cell differences, ≤ 20 mV; each cell within 3 mV of it), SoC within
+   1 %, coulomb within 1100 mAh. One rule for every reason: at rest the shift is
+   0 and nothing changes. A failed read logs the last valid pair's shift, the
+   worst cell, SoC and coulomb differences and BAL, for the first five
+   failures of a day instead of the first one. Host test with a stubbed
+   console on the 12-01 CAN data: a 4 mV common shift per frame plus a 1 %
+   step on one cell passes in 2 attempts (failed before); ±4 mV on one cell
+   fails with `#5 off by 8 mV`; frames 7 of 8 invalid give `1 of 8 frames
+   valid`.
