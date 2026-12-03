@@ -214,7 +214,8 @@ Open questions:
 
 ## Implementation plan
 
-Status 2026-12-03: commits 1, 2, 4 and 5 done. The reader ran on the device
+Status 2026-12-03: commits 1, 2, 4 and 5 done; item 5 (ee0dc09) flashed
+2026-12-03 10:19, booted clean, CAN link up at SoC 86 %. The reader ran on the device
 from 2026-12-01 22:17; the first day (12-02) gave one `top` and one `float`
 point and missed the 100 % at 12:24 (see Observed behavior), which led to
 item 5. Open: Grafana panel (3) and the device checks under Proposed fix.
@@ -283,3 +284,5 @@ outlier against its neighbours two minutes apart.
    12-01 and 12-02 with a stubbed console: `top` and `float` as before,
    `full` only on 12-02 at 12:23:50; reads failing until 11:40 move `float`
    to 11:43:59, failing until 13:30 give up both after 60 min.
+   Done in ee0dc09; flashed 2026-12-03 10:19. Not yet seen on the device:
+   the first day the pack reaches 100 % should give one `full` point.
