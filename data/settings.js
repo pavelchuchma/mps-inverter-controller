@@ -1,6 +1,6 @@
 // Settings page: reads inverter configuration on demand (QPIRI + QFLAG) and
 // compares it against the target setup from the manual
-// (doc/.../nastaveni_MPS-5500H_PowerSafe_48V.md). Seven fields are editable and can
+// (doc/.../nastaveni_MPS-5500H_PowerSafe_48V.md). Some fields are editable and can
 // be written back to the inverter via POST /inv_set. All parsing/mapping lives
 // here so it can be tweaked by re-uploading web files without reflashing firmware.
 //
@@ -33,6 +33,9 @@ const PV_BALANCE = { "0": "dle proudu", "1": "dle zátěž+nabíjení" };
 // Editable rows additionally carry `edit`:
 //   { prefix, kind:'volt'|'curr', min, max, step }  -> writes "<prefix><value>".
 //   { prefix, kind:'choice', values:[...], unit }    -> writes "<prefix><value>".
+//   { kind:'flag', warnOn }  -> writes "PE<letter>" / "PD<letter>" for the row's
+//     QFLAG letter, in lower case as QFLAG reports it (the inverter NAKs upper
+//     case); warnOn is added to the confirmation when enabling.
 const ROWS = [
   { id: "00", name: "Návrat z režimu nastavení", expected: "ESC", note: "Jen odchod z menu." },
   { id: "01", name: "Priorita zdroje (pro pokrytí zátěže)", expected: "SBU",
@@ -47,7 +50,10 @@ const ROWS = [
     qpiri: { idx: 15, type: "enum", map: IN_RANGE, code: "0" } },
   { id: "04", name: "Režim úspory energie", expected: "Vypnuto (SdS)",
     note: "Ať se měnič nevypíná při malé zátěži.",
-    flag: { letter: "J", enabled: false } },
+    flag: { letter: "J", enabled: false },
+    edit: { kind: "flag",
+      warnOn: "Měnič vypne výstup AC, dokud nezjistí dost velkou zátěž: " +
+              "regulace boileru nesepne a telefon (připojení ESP) se nenabíjí." } },
   { id: "05", name: "Typ baterie", expected: "USE (uživatelský)",
     note: "Nutné pro vlastní Bulk/Float/LVD.",
     qpiri: { idx: 12, type: "enum", map: BATT_TYPE, code: "2" } },
@@ -151,7 +157,7 @@ function evalRow(row, toks, flags) {
     }
     const on = flags[row.flag.letter];
     const ok = on === row.flag.enabled;
-    return { read: on ? "Zapnuto (E)" : "Vypnuto (D)", status: ok ? "ok" : "mismatch", raw: null };
+    return { read: on ? "Zapnuto (E)" : "Vypnuto (D)", status: ok ? "ok" : "mismatch", raw: on ? "1" : "0" };
   }
   return { read: "—", status: "na", raw: null };
 }
@@ -186,6 +192,13 @@ function editCell(row, raw) {
       data-id="${esc(row.id)}" data-name="${esc(row.name)}" data-prefix="${e.prefix}"
       data-kind="volt" data-min="${e.min}" data-max="${e.max}"
       data-orig="${esc(val)}" value="${esc(val)}"> V`;
+  }
+  if (e.kind === "flag") {
+    const opts = [["0", "Vypnuto"], ["1", "Zapnuto"]].map(([v, label]) =>
+      `<option value="${v}"${v === raw ? " selected" : ""}>${label}</option>`).join("");
+    return `<select class="edit"
+      data-id="${esc(row.id)}" data-name="${esc(row.name)}" data-letter="${row.flag.letter}"
+      data-kind="flag" data-orig="${esc(raw)}">${opts}</select>`;
   }
   if (e.kind === "choice") {
     // QPIRI reports "230.0", the command takes the integer "230".
@@ -339,7 +352,7 @@ function render(data) {
 }
 
 // Collect changed editable fields and build write commands. Returns
-// { changes:[{id,name,orig,now,cmd}], errors:[string] }.
+// { changes:[{id,name,orig,now,cmd,warn?}], errors:[string] }.
 function collectChanges() {
   const changes = [];
   const errors = [];
@@ -357,6 +370,14 @@ function collectChanges() {
       const now = v.toFixed(1);
       if (now === orig) return;
       changes.push({ id, name, orig: orig + " V", now: now + " V", cmd: prefix + now });
+    } else if (inp.dataset.kind === "flag") {
+      const val = inp.value;
+      if (val === orig) return;
+      const on = val === "1";
+      const row = ROWS.find(r => r.id === id);
+      changes.push({ id, name, orig: on ? "Vypnuto" : "Zapnuto", now: on ? "Zapnuto" : "Vypnuto",
+                     cmd: (on ? "PE" : "PD") + inp.dataset.letter.toLowerCase(),
+                     warn: on ? row.edit.warnOn : undefined });
     } else if (inp.dataset.kind === "choice") {
       const val = (inp.value || "").trim();
       if (val === "" || val === orig) return;
@@ -382,8 +403,9 @@ async function doUpdate() {
     return;
   }
   const summary = changes.map(c => `${c.id} ${c.name}:  ${c.orig} → ${c.now}   [${c.cmd}]`).join("\n");
+  const warns = changes.filter(c => c.warn).map(c => `\n\n${c.id} ${c.name}: ${c.warn}`).join("");
   if (!confirm("Opravdu zapsat do měniče následující změny?\n\n" + summary +
-               "\n\nPozor: mění se parametry měniče (nabíjení baterie, výstup AC).")) {
+               "\n\nPozor: mění se parametry měniče (nabíjení baterie, výstup AC)." + warns)) {
     return;
   }
   setStatus("Zapisuji do měniče…", "");

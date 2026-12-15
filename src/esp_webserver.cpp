@@ -532,6 +532,8 @@ static bool invSetCmdAllowed(const String& cmd) {
   // Output voltage (PI30MAX V<nnn>) is not a prefix entry: only the three HV
   // ratings pass, a bare "V" prefix would let any number through.
   if (cmd.startsWith("V")) return cmd == "V220" || cmd == "V230" || cmd == "V240";
+  // Power saving flag (program 04): the two exact commands, no other flag letter.
+  if (cmd == "PEj" || cmd == "PDj") return true;
   if (cmd.length() < 4 || cmd.length() > 12) return false;
   const char* prefix = nullptr;
   for (const char* p : INV_SET_ALLOWED) {

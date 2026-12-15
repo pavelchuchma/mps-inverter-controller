@@ -384,6 +384,8 @@ Meaning:
 - PE = enable
 - PD = disable
 - XXX is a sequence of flag letters (from list below)
+- Send the letters in lower case, as QFLAG reports them: the MPS-5500H answers
+  PEJ with NAK and PEj with ACK (2026-12-15).
 
 Flag letters:
 A silence buzzer / open buzzer

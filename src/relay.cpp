@@ -123,6 +123,13 @@ static constexpr uint32_t BOILER_REPROBE_MS = 30UL * 60 * 1000;  // 30 min
 // enough to swamp any plausible glitch. See sampleBoilerInput().
 static constexpr uint32_t BOILER_INPUT_DEBOUNCE_MS = 200;
 
+// How long the boiler input has to stay off before the relays are driven to OFF.
+// Until then they are held as they are: an inverter in power saving mode keeps
+// only a low voltage on its output, which collapses when the load connects and
+// returns in full once the inverter has detected the load. Nothing heats without
+// the input, so closed relays cost nothing in the meantime.
+static constexpr uint32_t BOILER_INPUT_OFF_DELAY_MS = 10000;
+
 // The B-verify opto on GPIO36 (input-only, no internal pull-up, reading AC) can
 // momentarily read LOW on a noise glitch or an AC zero-crossing notch. An
 // un-debounced single LOW read tripped the sticky boilerFault, requiring a reboot.
@@ -180,9 +187,11 @@ static uint32_t lastDischargeStepDownMs = 0;
 // boilerInputState is the reported (debounced) value; boilerInputLastRaw and
 // boilerInputStableSinceMs track how long the raw pin has held its current level.
 // boilerInputInit adopts the very first raw sample without waiting for the window.
+// boilerInputChangedMs is when the raw pin went to the level now reported.
 static bool boilerInputState = false;
 static bool boilerInputLastRaw = false;
 static uint32_t boilerInputStableSinceMs = 0;
+static uint32_t boilerInputChangedMs = 0;
 static bool boilerInputInit = false;
 
 // Morning gate state: when PV voltage first crossed BOILER_MORNING_PV_V today
@@ -616,9 +625,13 @@ static void sampleBoilerInput(uint32_t now) {
   if (!boilerInputInit) {
     boilerInputState = raw;  // adopt the first sample after boot immediately
     boilerInputInit = true;
+    boilerInputChangedMs = now;
   } else if (raw != boilerInputState &&
              (now - boilerInputStableSinceMs) >= BOILER_INPUT_DEBOUNCE_MS) {
-    boilerInputState = raw;  // raw held its new level long enough — commit it
+    // raw held its new level long enough — commit it
+    printInfo("Boiler input %s -> %s", raw ? "off" : "on", raw ? "on" : "off");
+    boilerInputState = raw;
+    boilerInputChangedMs = boilerInputStableSinceMs;
   }
 }
 
@@ -646,9 +659,11 @@ void tickBoiler() {
   // tank at its target (virtual thermostat, same semantics as the physical one),
   // inverter data stale/lost (comms down for several consecutive polls) or
   // battery CAN data older than BOILER_BATT_MAX_AGE_MS — force the chain back to
-  // OFF. Automatic regulation runs only when none holds.
+  // OFF. Automatic regulation runs only when none holds. A missing input counts
+  // only after BOILER_INPUT_OFF_DELAY_MS; until then the relays are held.
   const char* forceOffReason = nullptr;
-  if (!isBoilerOn()) forceOffReason = "boiler input off";
+  bool inputHold = !isBoilerOn() && (now - boilerInputChangedMs) < BOILER_INPUT_OFF_DELAY_MS;
+  if (!isBoilerOn() && !inputHold) forceOffReason = "boiler input off";
   else if (targetReached) forceOffReason = "target temperature reached";
   else if (!inverter_data_valid()) forceOffReason = "inverter data invalid";
   else if (!batteryDataFresh(now)) forceOffReason = "battery data invalid";
@@ -689,6 +704,7 @@ void tickBoiler() {
     // debounce and adjust the target from inverter state. Manual holds the
     // commanded target instead; the force-offs above apply in both modes.
     relayBMismatchSinceMs = 0;
+    if (inputHold) return;  // no regulation and no stepping without the input
     if (boilerManual) {
       autoBlock = BOILER_BLOCK_NONE;
       manualHold(now);
