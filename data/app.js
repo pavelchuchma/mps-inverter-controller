@@ -222,8 +222,12 @@ function render(j) {
   // Inverter load ring; a sleeping inverter shows a dashed ring instead of the load.
   const lp = valid && j.lp != null ? Math.round(Number(j.lp)) : null;
   const arc = $("inv_arc");
-  $("v_lp").textContent = psm.asleep ? "spí" : lp == null ? "—" : `${lp} %`;
-  $("v_lp").style.fill = psm.asleep ? "var(--house)" : "";
+  const lpEl = $("v_lp");
+  lpEl.textContent = psm.asleep ? "💤" : lp == null ? "—" : `${lp} %`;
+  lpEl.classList.toggle("sleep", psm.asleep);
+  // The emoji is centred on the ring, the percentage sits on its baseline.
+  lpEl.setAttribute("y", psm.asleep ? "113" : "117");
+  lpEl.setAttribute("dominant-baseline", psm.asleep ? "central" : "auto");
   arc.setAttribute("stroke-dasharray", psm.asleep ? "3 6" : `${(RING * Math.min(100, lp || 0) / 100).toFixed(1)} ${RING}`);
   arc.setAttribute("stroke", psm.asleep ? "var(--house)" : lp != null && lp >= 80 ? "var(--err)" : "var(--ink)");
   arc.setAttribute("opacity", psm.asleep ? ".7" : "1");
@@ -234,7 +238,7 @@ function render(j) {
   const crit = soc != null && soc <= guardPct, lo = soc != null && soc <= 30;
   $("b_fill").style.width = `${soc == null ? 0 : soc}%`;
   $("b_fill").className = "fill" + (crit ? " crit" : lo ? " lo" : "");
-  $("i_batfill").setAttribute("width", soc == null ? 0 : (17 * soc / 100).toFixed(1));
+  $("i_batfill").setAttribute("width", soc == null ? 0 : (15 * soc / 100).toFixed(1));
   $("i_batfill").style.fill = crit ? "var(--bat-crit)" : lo ? "var(--bat-lo)" : "var(--bat)";
   $("b_soc").textContent = soc == null ? "—" : `${soc} %`;
   $("b_mode").textContent = battW == null ? "stav neznámý" : battW > FLOW_MIN_W ? "nabíjí se" : battW < -FLOW_MIN_W ? "vybíjí se" : "v klidu";

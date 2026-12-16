@@ -37,6 +37,7 @@
     .flow .val.heat{fill:var(--heat)}
     .flow .temp{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.02em;fill:#fff}
     .flow .pct{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+    .flow .pct.sleep{font-size:24px}
     .flow .node{fill:var(--bg);stroke-width:2}
     .flow .icon{fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
     .flow .wire{fill:none;stroke:var(--line);stroke-width:2.5;stroke-linecap:round}
@@ -138,7 +139,7 @@
     <circle class="node" cx="180" cy="36" r="22" style="stroke:var(--pv)"/>
     <g class="icon" style="stroke:var(--pv)" transform="translate(180 36)">
       <circle r="6"/>
-      <path d="M0 -12v-3M0 12v3M-12 0h-3M12 0h3M-8.5 -8.5l-2 -2M8.5 8.5l2 2M-8.5 8.5l-2 2M8.5 -8.5l2 2"/>
+      <path d="M0 -12v-3M0 12v3M-12 0h-3M12 0h3M-8.5 -8.5l-2 -2M8.5 8.5l2 2M-8.5 8.5l-2 2M8.5 -8.5l2 -2"/>
     </g>
     <text class="lbl" x="212" y="30">panely</text>
     <text class="val" x="212" y="50" id="v_pv">—</text>
@@ -146,9 +147,9 @@
     <!-- battery -->
     <circle class="node" cx="62" cy="180" r="22" style="stroke:var(--bat)"/>
     <g class="icon" style="stroke:var(--bat)" transform="translate(62 180)">
-      <rect x="-11" y="-6" width="20" height="12" rx="2"/>
-      <path d="M11 -2v4"/>
-      <rect id="i_batfill" x="-8" y="-3" width="0" height="6" rx="1" style="fill:var(--bat);stroke:none"/>
+      <rect x="-11.5" y="-6" width="20" height="12" rx="2"/>
+      <rect x="9.5" y="-2.5" width="2" height="5" rx="1" style="fill:var(--bat);stroke:none"/>
+      <rect id="i_batfill" x="-9" y="-3.5" width="0" height="7" rx="1" style="fill:var(--bat);stroke:none"/>
     </g>
     <text class="lbl" x="62" y="216" text-anchor="middle">baterie</text>
     <text class="val" x="62" y="236" text-anchor="middle" id="v_bat">—</text>
