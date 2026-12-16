@@ -10,9 +10,9 @@ created: 2026-12-15
 
 > **Status 2026-12-16:** power saving stays on (since 2026-12-15 19:43 CET):
 > 9 W instead of 54 W at night, the inverter sleeps only while there is no PV.
-> Built, not flashed yet: the 3 s input hold and an InfluxDB snapshot on every
-> boiler input change. Open: the input losses with the boiler off, and row 04
-> on the settings page.
+> Flashed 21:15: the 3 s input hold, an InfluxDB snapshot on every boiler input
+> change, and the power saving switch with the sleep state on the main page.
+> Open: the input losses with the boiler off.
 
 ## Summary
 
@@ -84,11 +84,20 @@ Times CET, sources `app.log` and InfluxDB (`chajda-battery-can`,
   (`Boiler input on -> off`). The relay B verifier reads "verified" without
   voltage (`doc/heater_relay_control_spec.md`), so the hold cannot trip the
   sticky fault.
-- ⏳ `src/relay.cpp`, `src/influx.cpp`: every committed input change also writes
+- ✅ `src/relay.cpp`, `src/influx.cpp`: every committed input change also writes
   a full snapshot to InfluxDB (`influx_log_event()`). A loss of a second or two
   otherwise falls between the 10 s samples and is visible only in `app.log`.
   The event buffer is capped at 16 kB so a flapping input cannot exhaust the
-  heap. Built 2026-12-16, not flashed yet.
+  heap. Flashed 2026-12-16 21:15.
+
+- ✅ Main page switch (`data/index.html`, `data/app.js`): one row "Úsporný mód"
+  below the target temperature, written through `/inv_set` after a
+  confirmation; the inverter ring shows "spí" while it sleeps. `/status` adds
+  `psm` (program 04, absent until the first QFLAG about 60 s after boot), `isl`
+  and `ewm` (manual writes left today). The ESP reads QFLAG with every QPIRI,
+  with every `/inv_config` and right after an ACKed `PEj`/`PDj`. Sleep is
+  `av` < 100 V; awake again after three full-voltage samples in a row (9 s) or
+  one with at least 30 W, so the probes do not flip it. Flashed 2026-12-16.
 
 ## Next steps
 
@@ -128,6 +137,8 @@ Times CET, sources `app.log` and InfluxDB (`chajda-battery-can`,
   12-16 at 14:51), to tell noise or the thermostat from an output problem.
   2026-12-16: the loss at 14:51 is not in InfluxDB because only the 10 s
   samples carried the input; from the next flash each change writes a snapshot.
-- ⬜ If it stays: set the expected value and note of row 04 accordingly (it
+- ✅ If it stays: set the expected value and note of row 04 accordingly (it
   shows a mismatch while on), and show the sleep on the web pages, derived
   from the output voltage since QMOD does not report it.
+  2026-12-16: row 04 expects "Zapnuto (SEn)" with a current warning; the sleep
+  shows on the main page (switch state and inverter ring), not on details.
