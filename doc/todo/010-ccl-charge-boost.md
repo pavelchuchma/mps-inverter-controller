@@ -37,6 +37,28 @@ created: 2026-11-28
 >     from 70 to 61 %, so the SoC ≤ 60 % condition never held. Charging sat at
 >     the 20 A limit 09:18–10:03 (SoC 65 → 80 %), 15 min of it with CCL ≥ 40 A;
 >     95 % was reached at 11:07 anyway.
+>   - 2026-12-16, 18 days of shadow (`app.log` from 12-02, InfluxDB from 11-29):
+>     two would-be raises, i.e. 4 writes, as the replay predicted (2 in 41
+>     days). 11-30 … 12-07 the SoC never fell to 60 %, 12-08 … 12-10, 12-13 and
+>     12-15 were overcast with no pinning, on 12-12 the pinning never held for
+>     5 min.
+>     - 12-14, as designed: raise 11:41 at SoC 44 %, CCL 50 A; lower 13:37 at
+>       SoC 70 % (CCL 30 A). Of the 116 boosted minutes only 23 were pinned at
+>       20 A, so at most ~0.4 kWh gained (20 A × 52 V × 23 min).
+>     - 12-11, wasted: raise 14:59 at SoC 41 %, CCL 40 A, with five pinned
+>       minutes just before sunset; from 15:05 the PV was gone (1 pinned minute
+>       in the boost). Lowered 16:29 at SoC 40 %, when the battery cooled below
+>       10 °C and CCL fell to 30 A. Two writes for nothing, and it breaks the
+>       "overnight CCL only rises" assumption: CCL falls with temperature.
+>   - The battery has been below 10 °C since 12-01 (8.7–9.3 °C at night since
+>     12-08) and warms above 10 °C only while it charges. Below 10 °C the CCL
+>     staircase sits about one step lower (see "Cold" below), so CCL ≥ 40 A
+>     holds only at SoC < 40 %, and the 10 °C boundary makes CCL flip between
+>     the two staircases during a charge.
+>   - Write counter: the 2 writes of 11-29 23:19 and 11-30 12:25 are the manual
+>     bulk changes 52.5 → 52.6 → 52.8 V; 12-15 adds 3 manual `PEJ`/`PEj` (013,
+>     2 NAK, 1 ACK), total 5. The SoC guard has not written: it never armed
+>     (lowest SoC 19 % on 12-12), so step 1 is still not checked against it.
 > - ⬜ Rollout step 3
 >
 > Where the code differs from the text below is marked ✅/❌ at each item.
@@ -271,6 +293,19 @@ other two wait for the first real boost.
 - **Cold.** CCL below 10 °C has not been observed yet (the battery is at
   11–13 °C now). The design trusts CCL and adds no temperature rule of its
   own; revisit once January data exists.
+  2026-12-16: observed from 12-01 on (InfluxDB, 11-29 … 12-16, 1-min means).
+  CCL by SoC band, battery < 10 °C vs ≥ 10 °C:
+
+  | SoC | < 10 °C | ≥ 10 °C |
+  | --- | --- | --- |
+  | 10–29 % | 50 A | 60 A |
+  | 30–39 % | 40 A | 40–50 A |
+  | 40–59 % | 30 A | 40–50 A |
+  | 60–79 % | 20 A | 20–50 A |
+  | 80–99 % | 10 A | 10–20 A |
+
+  Trusting CCL still holds (the boost lowers when CCL drops), but a boost value
+  of 40 A only fits SoC 20–39 % in the cold, and 50 A only < 30 %.
 - **Boost value 40 or 50 A.** 50 A takes more of a clear noon but ends on the
   40/50 dither or a mild derating. Decide from shadow-mode data.
 - **Does `MCHGC` with an unchanged value, or a NAK, write the EEPROM?** Cannot
