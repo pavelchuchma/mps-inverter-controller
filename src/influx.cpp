@@ -63,6 +63,9 @@ static void appendStr(String& line, bool& first, const char* key, const char* v)
 // power change). influx_task drains it into its batch buffer under the mutex.
 static String pendingEvents;
 static SemaphoreHandle_t eventMutex = nullptr;
+// A snapshot is about 1 kB; beyond this, events are dropped until the next drain
+// so a flapping input cannot exhaust the heap.
+static constexpr size_t PENDING_EVENTS_MAX = 16384;
 
 // Append one timestamped sample (all measurements) to the batch buffer.
 //
@@ -355,7 +358,7 @@ void influx_log_event() {
   time_t now = time(nullptr);
   if (now <= 24 * 3600) return;  // NTP not set yet, timestamp would be bogus
   xSemaphoreTake(eventMutex, portMAX_DELAY);
-  append_sample(pendingEvents, now, false);
+  if (pendingEvents.length() < PENDING_EVENTS_MAX) append_sample(pendingEvents, now, false);
   xSemaphoreGive(eventMutex);
 }
 

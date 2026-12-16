@@ -128,7 +128,7 @@ static constexpr uint32_t BOILER_INPUT_DEBOUNCE_MS = 200;
 // only a low voltage on its output, which collapses when the load connects and
 // returns in full once the inverter has detected the load. Nothing heats without
 // the input, so closed relays cost nothing in the meantime.
-static constexpr uint32_t BOILER_INPUT_OFF_DELAY_MS = 10000;
+static constexpr uint32_t BOILER_INPUT_OFF_DELAY_MS = 3000;
 
 // The B-verify opto on GPIO36 (input-only, no internal pull-up, reading AC) can
 // momentarily read LOW on a noise glitch or an AC zero-crossing notch. An
@@ -631,6 +631,7 @@ static void sampleBoilerInput(uint32_t now) {
     // raw held its new level long enough — commit it
     printInfo("Boiler input %s -> %s", raw ? "off" : "on", raw ? "on" : "off");
     boilerInputState = raw;
+    influx_log_event();  // a short loss falls between the 10 s samples
     boilerInputChangedMs = boilerInputStableSinceMs;
   }
 }
