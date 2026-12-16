@@ -83,6 +83,20 @@
 
     .manualwarn{margin-top:8px;font-size:12px;color:var(--heat)}
 
+    /* power saving: one-line switch, the whole row is the button */
+    .thermo.sleep::before{background:var(--house)}
+    .psm{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+    .psm .lbl{flex:1;font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+    .psm:focus-visible{outline:2px solid var(--house);outline-offset:4px;border-radius:8px}
+    .psm:disabled{cursor:not-allowed}
+    .psm:disabled .sw{opacity:.4}
+    .sw{flex:none;width:52px;height:32px;border-radius:999px;background:var(--seg);position:relative;transition:background .2s}
+    .sw::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s}
+    .psm[aria-checked="true"] .sw{background:var(--ok)}
+    .psm[aria-checked="true"] .sw::after{transform:translateX(20px)}
+    .psm[aria-checked="mixed"] .sw{background:color-mix(in srgb, var(--ok) 45%, var(--seg))}
+    .psm[aria-checked="mixed"] .sw::after{transform:translateX(10px)}
+
     /* footer strip */
     .foot{display:flex;justify-content:flex-end;font-size:13px}
     .foot a{color:var(--house);text-decoration:none}
@@ -186,6 +200,15 @@
       <button class="tgt-btn" data-t="50" aria-pressed="false" onclick="setTarget(50)">50</button>
     </div>
     <div class="manualwarn" id="manualwarn" hidden>Ruční režim: regulace vypnutá, boiler drží výkon z nastavení.</div>
+  </section>
+
+  <!-- Inverter power saving (program 04): the inverter drops its output until a load appears -->
+  <section class="sec">
+    <button class="psm" id="psm" role="switch" aria-checked="false" disabled onclick="togglePowerSaving()">
+      <span class="lbl">Úsporný mód</span>
+      <span class="thermo" id="psm_state">—</span>
+      <span class="sw"></span>
+    </button>
   </section>
 
   <section class="sec">

@@ -162,6 +162,11 @@ static bool send_command_and_get_payload(const String& cmd, String& out_payload)
 // snapshot; ts_ms stays 0 until the first good QPIRI.
 static InverterConfig g_inverter_config = {};
 
+// Power saving sleep state, see INVERTER_SLEEP_MAX_V. The counter is touched
+// only by the poll task; the flag is guarded by g_inv_mutex.
+static bool g_inverter_asleep = false;
+static uint8_t g_inverter_high_samples = 0;
+
 // Return the number of space-separated tokens in `p`, allocating nothing.
 static int token_count(const String& p) {
   int n = 0, len = p.length(), i = 0;
@@ -352,8 +357,16 @@ __attribute__((noinline)) static bool parse_qpigs_payload(const String& p) {
     s.additional_status_bits = (uint8_t)(toks[20].toInt() & 0xFF);
   }
 
+  bool low = s.ac_out_voltage < INVERTER_SLEEP_MAX_V;
+  if (low) g_inverter_high_samples = 0;
+  else if (g_inverter_high_samples < INVERTER_WAKE_SAMPLES) g_inverter_high_samples++;
+  bool awake = !low && (g_inverter_high_samples >= INVERTER_WAKE_SAMPLES
+                        || s.ac_active_w >= INVERTER_WAKE_LOAD_W);
+
   if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
   g_inverter_status = s;
+  if (low) g_inverter_asleep = true;
+  else if (awake) g_inverter_asleep = false;
   if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
   return true;
 }
@@ -373,6 +386,25 @@ static void parse_qpiws_payload(const String& p) {
   g_inverter_eeprom_fault = fault;
   if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
   if (fault && prev != 1) printWarning("[INV] QPIWS reports an EEPROM fault");
+}
+
+// QFLAG program 04 "power saving" (letter j): 1 on, 0 off, -1 not read yet.
+static int8_t g_inverter_power_saving = -1;
+
+// QFLAG lists enabled letters after 'E' and disabled ones after 'D', e.g.
+// "EakxyzDbjuv"; only j is kept.
+static void parse_qflag_payload(const String& p) {
+  char section = 0;
+  int8_t on = -1;
+  for (unsigned i = 0; i < p.length(); ++i) {
+    char c = p.charAt(i);
+    if (c == 'E' || c == 'D') section = c;
+    else if (c == 'j' && section) on = section == 'E';
+  }
+  if (on < 0) return;
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  g_inverter_power_saving = on;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
 }
 
 // Print full status and mode to Serial (thread-safe snapshot)
@@ -455,6 +487,8 @@ static void inverter_task(void* arg) {
       }
       payload = String();
       if (send_command_and_get_payload("QPIWS", payload)) parse_qpiws_payload(payload);
+      payload = String();
+      if (send_command_and_get_payload("QFLAG", payload)) parse_qflag_payload(payload);
     }
 
     if (ok) {
@@ -546,7 +580,9 @@ bool inverter_query_raw(const char* cmd, String& out_payload) {
   if (!cmd || cmd[0] != 'Q') return false;
   // Synchronous, on-demand query (e.g. QPIRI/QFLAG from the web handler).
   // Blocks up to ~1s while serialized against the background poll task.
-  return send_command_and_get_payload(String(cmd), out_payload);
+  if (!send_command_and_get_payload(String(cmd), out_payload)) return false;
+  if (strcmp(cmd, "QFLAG") == 0) parse_qflag_payload(out_payload);
+  return true;
 }
 
 bool inverter_refresh_config() {
@@ -558,6 +594,22 @@ int inverter_eeprom_fault() {
   int v;
   if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
   v = g_inverter_eeprom_fault;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+  return v;
+}
+
+int inverter_power_saving() {
+  int v;
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  v = g_inverter_power_saving;
+  if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
+  return v;
+}
+
+bool inverter_asleep() {
+  bool v;
+  if (g_inv_mutex) xSemaphoreTake(g_inv_mutex, portMAX_DELAY);
+  v = g_inverter_asleep;
   if (g_inv_mutex) xSemaphoreGive(g_inv_mutex);
   return v;
 }

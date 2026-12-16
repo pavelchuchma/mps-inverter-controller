@@ -154,6 +154,12 @@ static String makeStatusJson(bool full) {
   doc["sg"]  = sg.enabled;
   doc["sga"] = sg.enabled && sg.armed;
   doc["sgarm"] = SOC_GUARD_ARM_PCT;
+  // Power saving switch: program 04 (absent = QFLAG not read yet), the sleep
+  // derived from the output voltage, and the settings writes left today.
+  int psm = inverter_power_saving();
+  if (psm >= 0) doc["psm"] = psm == 1;
+  doc["isl"] = inverter_asleep();
+  doc["ewm"] = inverter_writes_left_today(INV_WRITE_MANUAL);
 
   if (!full) {
     String out;
@@ -588,6 +594,12 @@ static void handleInvSet() {
     r["ok"] = wr == INV_WRITE_ACK;
     r["resp"] = resp;
     auditLog("inverter write %s -> %s", cmd.c_str(), resp.c_str());
+    // Read the flag back so /status shows the new state without waiting for
+    // the next periodic QFLAG.
+    if (wr == INV_WRITE_ACK && (cmd == "PEj" || cmd == "PDj")) {
+      String qflag;
+      inverter_query_raw("QFLAG", qflag);
+    }
   }
 
   String body;

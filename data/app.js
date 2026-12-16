@@ -86,6 +86,50 @@ async function setTarget(celsius) {
   await fetchStatus();
 }
 
+// Power saving switch (inverter program 04), state from the last status.
+const psm = { on: null, asleep: false, valid: false, noWrites: false, pending: false };
+
+function renderPowerSaving() {
+  const sw = $("psm"), st = $("psm_state");
+  sw.setAttribute("aria-checked", psm.pending ? "mixed" : String(psm.on === true));
+  sw.disabled = psm.pending || psm.on == null || psm.noWrites;
+  let text = "", cls = "";
+  if (psm.pending) text = "zapisuji…";
+  else if (psm.on == null) text = "—";
+  else if (psm.noWrites) text = "limit zápisů";
+  else if (psm.on && psm.valid) [text, cls] = psm.asleep ? ["spí", "sleep"] : ["běží", "on"];
+  st.textContent = text;
+  st.hidden = !text;
+  st.className = "thermo" + (cls ? " " + cls : "");
+}
+
+async function togglePowerSaving() {
+  if (psm.pending || psm.on == null) return;
+  const on = !psm.on;
+  if (!confirm(`${on ? "Zapnout" : "Vypnout"} úsporný mód měniče?`)) return;
+  psm.pending = true;
+  renderPowerSaving();
+  const cmd = on ? "PEj" : "PDj";
+  let result = "bez odpovědi";
+  try {
+    const resp = await fetch("/inv_set", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmds: [cmd] })
+    });
+    const j = await resp.json();
+    const r = j.results && j.results[0];
+    logln(`INV_SET ${cmd}: ${JSON.stringify(j)}`);
+    result = r && r.ok ? "" : (r && r.resp) || j.msg || `HTTP ${resp.status}`;
+  } catch (e) {
+    logln("ERR inv_set: " + e);
+  }
+  psm.pending = false;
+  if (result) alert(`Úsporný mód se nepodařilo ${on ? "zapnout" : "vypnout"}: ${result}`);
+  renderPowerSaving();
+  await fetchStatus();
+}
+
 async function send(obj) {
   const s = JSON.stringify(obj);
   logln("SEND: " + s);
@@ -167,11 +211,22 @@ function render(j) {
   cb.classList.toggle("on", battW != null && Math.abs(battW) > FLOW_MIN_W);
   cb.classList.toggle("rev", battW != null && battW < 0); // discharging: current runs from the battery to the hub
 
-  // Inverter load ring
+  // Power saving: `psm` is absent until the ESP has read QFLAG; the sleep (`isl`,
+  // derived from the output voltage) counts only with the mode on.
+  psm.on = j.psm == null ? null : !!j.psm;
+  psm.asleep = valid && psm.on === true && !!j.isl;
+  psm.valid = valid;
+  psm.noWrites = j.ewm != null && Number(j.ewm) <= 0;
+  renderPowerSaving();
+
+  // Inverter load ring; a sleeping inverter shows a dashed ring instead of the load.
   const lp = valid && j.lp != null ? Math.round(Number(j.lp)) : null;
-  $("v_lp").textContent = lp == null ? "—" : `${lp} %`;
-  $("inv_arc").setAttribute("stroke-dasharray", `${(RING * Math.min(100, lp || 0) / 100).toFixed(1)} ${RING}`);
-  $("inv_arc").setAttribute("stroke", lp != null && lp >= 80 ? "var(--err)" : "var(--ink)");
+  const arc = $("inv_arc");
+  $("v_lp").textContent = psm.asleep ? "spí" : lp == null ? "—" : `${lp} %`;
+  $("v_lp").style.fill = psm.asleep ? "var(--house)" : "";
+  arc.setAttribute("stroke-dasharray", psm.asleep ? "3 6" : `${(RING * Math.min(100, lp || 0) / 100).toFixed(1)} ${RING}`);
+  arc.setAttribute("stroke", psm.asleep ? "var(--house)" : lp != null && lp >= 80 ? "var(--err)" : "var(--ink)");
+  arc.setAttribute("opacity", psm.asleep ? ".7" : "1");
 
   // Battery bar + row
   const soc = battValid && j.cbs != null ? Math.round(Number(j.cbs)) : null;

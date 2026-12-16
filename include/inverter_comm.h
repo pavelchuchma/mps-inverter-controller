@@ -25,6 +25,15 @@
 // least-proven code path, so a fault there cannot cost remote access.
 #define INVERTER_CONFIG_FIRST_DELAY_MS 60000
 
+// Power saving sleep (program 04), derived from the AC output voltage because
+// QMOD keeps reporting 'B'. A sleeping inverter holds 11-18 V on the output and
+// probes with full voltage every minute or two, so a full-voltage sample counts
+// as awake only when it carries a load or follows INVERTER_WAKE_SAMPLES - 1
+// others in a row.
+#define INVERTER_SLEEP_MAX_V 100
+#define INVERTER_WAKE_SAMPLES 3
+#define INVERTER_WAKE_LOAD_W 30
+
 // Parsed status structure (subset of QPIGS fields)
 struct InverterState {
   float grid_voltage;           // BBB.B  Grid voltage [V]
@@ -117,6 +126,14 @@ bool inverter_refresh_config();
 // QPIWS a17 "EEPROM fault", read with every QPIRI: 1 set, 0 clear, -1 not read
 // yet.
 int inverter_eeprom_fault();
+
+// QFLAG program 04 "power saving" (letter j): 1 on, 0 off, -1 not read yet.
+// Read with every QPIRI and refreshed by every QFLAG sent through
+// inverter_query_raw().
+int inverter_power_saving();
+
+// True while the inverter sleeps in power saving mode, see INVERTER_SLEEP_MAX_V.
+bool inverter_asleep();
 
 // --- Settings writes ---
 // Every command that changes a setting lands in the inverter's EEPROM, whose
