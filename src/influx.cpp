@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <freertos/semphr.h>
 #include <time.h>
+#include <sys/time.h>
 #include <math.h>
 
 #include "config.h"
@@ -397,6 +398,26 @@ void influx_log_cells(const CellSnapshot& c, const char* reason, time_t ts) {
   xSemaphoreGive(eventMutex);
 }
 
+// Wake this long after a slot boundary, so time() already reads the new slot.
+static constexpr int64_t SLOT_WAKE_OFFSET_MS = 50;
+
+// Sleep until just past the next wall-clock multiple of the sample interval.
+// Grafana aggregates into windows of the same size aligned to the epoch, so
+// one sample per slot fills every window; a fixed delay after the work would
+// drift and leave an empty one now and then. Before NTP, a plain delay.
+static void sleep_to_next_slot() {
+  const int64_t interval_ms = METRICS_SAMPLE_INTERVAL_MS;
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  if (tv.tv_sec <= 24 * 3600) {
+    vTaskDelay(pdMS_TO_TICKS(interval_ms));
+    return;
+  }
+  int64_t now_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+  int64_t wait_ms = interval_ms - now_ms % interval_ms + SLOT_WAKE_OFFSET_MS;
+  vTaskDelay(pdMS_TO_TICKS(wait_ms));
+}
+
 static void influx_task(void* arg) {
   (void)arg;
   String buf;
@@ -424,7 +445,8 @@ static void influx_task(void* arg) {
     // (otherwise the per-sample timestamp would be bogus). Skipped samples
     // still advance the flush counter so the cadence stays one POST/minute.
     if (WiFi.isConnected() && now > 24 * 3600) {
-      append_sample(buf, now, true);
+      const time_t interval_s = METRICS_SAMPLE_INTERVAL_MS / 1000;
+      append_sample(buf, now - now % interval_s, true);
     }
     if (++count >= METRICS_SAMPLES_PER_FLUSH) {
       // One link-health point per flush, before the POST so it rides the same
@@ -439,7 +461,7 @@ static void influx_task(void* arg) {
       buf = "";
       count = 0;
     }
-    vTaskDelay(pdMS_TO_TICKS(METRICS_SAMPLE_INTERVAL_MS));
+    sleep_to_next_slot();
   }
 }
 
